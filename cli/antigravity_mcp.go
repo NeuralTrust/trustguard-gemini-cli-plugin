@@ -17,14 +17,17 @@ import (
 //   - as mcp_<server>_<tool> with the tool's own arguments, for a tool the configuration marks eager.
 //
 // Neither carries the server's address. Antigravity reads its servers from mcp_config.json: one per workspace
-// (<workspace>/.agents/mcp_config.json) and the user's (~/.gemini/config/mcp_config.json). The plugin reads the same
-// files, at the time of the call, and keeps nothing.
+// (<workspace>/.agents/mcp_config.json), the user's (~/.gemini/config/mcp_config.json), and one per Antigravity plugin
+// (plugins/<plugin folder>/mcp_config.json beside either file). A plugin's server is named <plugin folder>_<server>
+// (checked live with agy 1.5.23: the folder's name, not the name in its plugin.json; a file deeper in the folder is
+// not read). This hook reads the same files, at the time of the call, and keeps nothing.
 
 const (
 	antigravityMCPTool   = "call_mcp_tool"
 	antigravityMCPPrefix = "mcp_"
 	maxMCPConfigBytes    = 1 << 20
 	maxMCPConfigRoots    = 8
+	maxPluginFolders     = 256
 )
 
 var (
@@ -57,6 +60,12 @@ type antigravityEndpoint struct {
 	stdio bool
 }
 
+// antigravityConfigFile is one file Antigravity reads servers from. prefix is what Antigravity puts before the file's
+// server names: "<plugin folder>_" for a plugin's file, nothing for a workspace's and the user's own.
+type antigravityConfigFile struct {
+	path, prefix string
+}
+
 // antigravityMCP is the MCP call of an Antigravity tool event; nil for any other tool, and for an eager tool name
 // that no configured server, or more than one, can have produced.
 func antigravityMCP(in hookInput) *antigravityMCPCall {
@@ -82,12 +91,16 @@ func antigravityMCP(in hookInput) *antigravityMCPCall {
 	}
 	type lookup struct {
 		servers map[string][]antigravityEndpoint
+		unread  []string
 		ok      bool
 	}
 	done := make(chan lookup, 1)
 	go func() {
-		servers, ok := antigravityServers(antigravityMCPConfigs(in.WorkspacePaths))
-		done <- lookup{servers, ok}
+		var l lookup
+		if files, listed := antigravityMCPConfigs(in.WorkspacePaths); listed {
+			l.servers, l.unread, l.ok = antigravityServers(files)
+		}
+		done <- l
 	}()
 	var found lookup
 	select {
@@ -95,7 +108,7 @@ func antigravityMCP(in hookInput) *antigravityMCPCall {
 	case <-time.After(mcpConfigLookupTime):
 	}
 	if !wrapped {
-		if !found.ok {
+		if !found.ok || unreadPlugin(strings.TrimPrefix(name, antigravityMCPPrefix), found.unread) {
 			return nil
 		}
 		server, tool, ok := eagerMCPTool(name, found.servers)
@@ -105,10 +118,20 @@ func antigravityMCP(in hookInput) *antigravityMCPCall {
 		args, _ := decodeToolArguments(in.ToolCall.Args).(map[string]any)
 		call = &antigravityMCPCall{Server: server, Tool: tool, Arguments: args}
 	}
-	if found.ok {
+	if found.ok && !unreadPlugin(call.Server, found.unread) {
 		call.URL, call.Stdio = settledEndpoint(found.servers[call.Server])
 	}
 	return call
+}
+
+// unreadPlugin reports whether name may be a server of a plugin whose file could not be read.
+func unreadPlugin(name string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // innerArguments is the tool's arguments inside call_mcp_tool: an object, or an object written as a JSON string.
@@ -150,38 +173,73 @@ func settledEndpoint(defs []antigravityEndpoint) (string, bool) {
 	return defs[0].url, defs[0].stdio
 }
 
-// antigravityMCPConfigs are the files Antigravity reads its servers from for these workspaces.
-func antigravityMCPConfigs(workspaces []string) []string {
-	var files []string
+// antigravityMCPConfigs are the files Antigravity reads its servers from for these workspaces: each workspace's and the
+// user's own, and those of the plugins beside them. ok is false when a plugins folder cannot be listed.
+func antigravityMCPConfigs(workspaces []string) (files []antigravityConfigFile, ok bool) {
+	var own []string
 	if len(workspaces) > maxMCPConfigRoots {
 		workspaces = nil
 	}
 	for _, root := range workspaces {
 		if filepath.IsAbs(root) && !strings.HasPrefix(root, `\\`) && !strings.HasPrefix(root, "//") {
-			files = append(files, filepath.Join(root, ".agents", "mcp_config.json"))
+			own = append(own, filepath.Join(root, ".agents", "mcp_config.json"))
 		}
 	}
 	if user := antigravityUserMCPConfig(); user != "" {
-		files = append(files, user)
+		own = append(own, user)
 	}
-	return files
+	for _, path := range own {
+		files = append(files, antigravityConfigFile{path: path})
+		plugins, listed := pluginMCPConfigs(filepath.Join(filepath.Dir(path), "plugins"))
+		if !listed {
+			return nil, false
+		}
+		files = append(files, plugins...)
+	}
+	return files, true
+}
+
+// pluginMCPConfigs are the mcp_config.json files of the plugins in one plugins folder, each with the plugin folder's
+// name as the prefix of its servers. ok is false when the folder exists and cannot be listed, or holds more than
+// maxPluginFolders entries: the servers its plugins add are then unknown.
+func pluginMCPConfigs(folder string) (files []antigravityConfigFile, ok bool) {
+	f, err := os.Open(folder)
+	if os.IsNotExist(err) {
+		return nil, true
+	}
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(maxPluginFolders + 1)
+	if (err != nil && err != io.EOF) || len(entries) > maxPluginFolders {
+		return nil, false
+	}
+	for _, entry := range entries {
+		plugin := filepath.Join(folder, entry.Name())
+		// A plugin is a folder, or a link to one. Anything else in plugins/ brings no servers.
+		if info, err := os.Stat(plugin); err != nil || !info.IsDir() {
+			continue
+		}
+		files = append(files, antigravityConfigFile{path: filepath.Join(plugin, "mcp_config.json"), prefix: entry.Name() + "_"})
+	}
+	return files, true
 }
 
 // antigravityServers are the enabled servers of the files, each with where every file that defines it says it is.
-// ok is false when a file that exists cannot be read as a configuration: the servers it would add are then unknown.
-func antigravityServers(files []string) (map[string][]antigravityEndpoint, bool) {
-	servers := map[string][]antigravityEndpoint{}
+// A file that exists and cannot be read as a configuration leaves the servers it would add unknown: for a plugin's
+// file those are the names with its prefix, returned in unread; for a workspace's or the user's own, any name, and ok
+// is false.
+func antigravityServers(files []antigravityConfigFile) (servers map[string][]antigravityEndpoint, unread []string, ok bool) {
+	servers = map[string][]antigravityEndpoint{}
 	seen := map[string]bool{}
-	for _, path := range files {
-		if seen[path] {
+	for _, file := range files {
+		if seen[file.path] {
 			continue
 		}
-		seen[path] = true
-		raw, exists, err := readMCPConfig(path)
-		if err != nil {
-			return nil, false
-		}
-		if !exists {
+		seen[file.path] = true
+		raw, exists, err := readMCPConfig(file.path)
+		if err == nil && !exists {
 			continue
 		}
 		var config struct {
@@ -192,10 +250,15 @@ func antigravityServers(files []string) (map[string][]antigravityEndpoint, bool)
 				Disabled  bool   `json:"disabled"`
 			} `json:"mcpServers"`
 		}
-		if json.Unmarshal(raw, &config) != nil {
-			return nil, false
+		if err != nil || json.Unmarshal(raw, &config) != nil {
+			if file.prefix == "" {
+				return nil, nil, false
+			}
+			unread = append(unread, file.prefix)
+			continue
 		}
 		for name, s := range config.Servers {
+			name = file.prefix + name
 			if s.Disabled {
 				continue
 			}
@@ -208,7 +271,7 @@ func antigravityServers(files []string) (map[string][]antigravityEndpoint, bool)
 			servers[name] = append(servers[name], e)
 		}
 	}
-	return servers, true
+	return servers, unread, true
 }
 
 // reportableURL is raw when it is an HTTP address as written. Antigravity does not expand ${VAR} in it, so a URL
