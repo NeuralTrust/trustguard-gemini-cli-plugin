@@ -178,7 +178,9 @@ func stepBody(obj map[string]any) string {
 	return ""
 }
 
-// overwriteArgs is the tool-arg patch Antigravity shallow-merges on decision overwrite.
+// overwriteArgs is the tool-arg rewrite a transform asks for. The hook never
+// applies it: a non-nil result only means the server tried to change
+// arguments that are executed.
 func overwriteArgs(in hookInput, payload map[string]any) map[string]any {
 	if len(payload) == 0 {
 		return nil
