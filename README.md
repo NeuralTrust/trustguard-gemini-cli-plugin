@@ -88,13 +88,13 @@ Prompt blocking is soft: with `prompt_enforcement` `inject` (the default) a
 blocked prompt is injected back to the model, and `inject_terminate` also ends
 the turn when the reply is blocked. `off` only records. The hard guarantee is
 still `PreToolUse`. A blocked prompt or tool names the detector or gate in the
-message. A DLP `transform` that returns replacement text sets `overwrite` on
-`run_command` next to the decision (`force_ask` by default, `allow` with
-`transform_action: allow`), so the transformed command is what runs.
+message. The hook never rewrites tool arguments from TrustGuard's answer: a
+DLP `transform` asks (`force_ask`) on the original command, also with
+`transform_action: allow` when the transform would have changed the command.
 
 | Antigravity event | TrustGuard protocol | Direction | Host output |
 |---|---|---|---|
-| `PreToolUse` (`run_command`) | `mcp` tools/call | input | `deny`, `force_ask` or `allow`, plus `overwrite` on a transform |
+| `PreToolUse` (`run_command`) | `mcp` tools/call | input | `deny`, `force_ask` or `allow` (never `overwrite`) |
 | `PreToolUse` (other tools) | `mcp` tools/call | input | same |
 | `PostToolUse` | `mcp` result (tool arguments or error) | output | `{}` |
 | `PreInvocation` | `llm` user prompt, or `mcp` result with the tool output on later calls | input / output | `injectSteps` when the prompt or the tool output is blocked and enforcement is on |
