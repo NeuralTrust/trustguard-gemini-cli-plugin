@@ -782,6 +782,18 @@ func hookAttributes(raw json.RawMessage) map[string]any {
 	for _, field := range hookContentFields {
 		delete(m, field)
 	}
+	// Gemini CLI's native MCP context can hold the server's address, or the
+	// command and arguments that start it. TrustGuard reads the connection and
+	// tool names only, so nothing else of it is sent.
+	if ctx, ok := m["mcp_context"].(map[string]any); ok {
+		kept := map[string]any{}
+		for _, key := range []string{"server_name", "tool_name"} {
+			if v, ok := ctx[key]; ok {
+				kept[key] = v
+			}
+		}
+		m["mcp_context"] = kept
+	}
 	if call, ok := m["toolCall"].(map[string]any); ok {
 		delete(call, "args")
 	}
