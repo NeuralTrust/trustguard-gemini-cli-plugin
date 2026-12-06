@@ -275,6 +275,16 @@ func TestAntigravityOwnToolsAreNotMCPCalls(t *testing.T) {
 
 const linearURL = "https://mcp.tracker.example.test/mcp"
 
+// A configured address can carry credentials in its user, query or fragment: TrustGuard places the call by the rest, so
+// only the rest is sent.
+func TestAntigravityServerURLLeavesItsCredentialsOnTheMachine(t *testing.T) {
+	root := antigravityConfigs(t, servers(`"vault": {"serverUrl": "https://agent:SECRET_PW@mcp.example.test/v1/mcp?token=SECRET_Q#SECRET_F"}`), "")
+	srv, captured := stubGuard(t, EvaluateResponse{Status: "allow"})
+	if got, want := sentServer(t, srv.URL, captured, root, "vault"), `{"server":"vault","server_url":"https://mcp.example.test/v1/mcp"}`; got != want {
+		t.Fatalf("want %s, got %s", want, got)
+	}
+}
+
 func TestAntigravityPluginServerSendsItsURL(t *testing.T) {
 	root := antigravityConfigs(t, "", servers(`"gmail": {"serverUrl": "`+gmailURL+`"}`))
 	antigravityPlugin(t, userConfigFolder(), "linear", servers(`"linear": {"serverUrl": "`+linearURL+`", "headers": {"Authorization": "SECRET_H"}}`))

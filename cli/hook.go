@@ -748,8 +748,8 @@ func stampMCPServer(attrs map[string]any, in hookInput) {
 			tool = map[string]any{}
 		}
 		tool["server"] = in.mcp.Server
-		if in.mcp.URL != "" {
-			tool["server_url"] = in.mcp.URL
+		if u := placementURL(in.mcp.URL); u != "" {
+			tool["server_url"] = u
 		} else if in.mcp.Stdio {
 			tool["server_transport"] = "stdio"
 		}
