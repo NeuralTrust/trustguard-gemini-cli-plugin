@@ -190,7 +190,9 @@ func TestMCPBeforeToolUsesServerToolName(t *testing.T) {
 		"mcp_context": map[string]any{
 			"server_name": "linear",
 			"tool_name":   "search_threads",
-			"url":         "https://mcp.example/linear/mcp",
+			"url":         "https://fixture.invalid/mcp?sample=discard#section",
+			"command":     "fixture-server",
+			"args":        []any{"--token", "fixture"},
 		},
 		"session_id": "sess_1",
 	})
@@ -212,6 +214,11 @@ func TestMCPBeforeToolUsesServerToolName(t *testing.T) {
 	if _, ok := attrs["tool"]; ok {
 		t.Fatalf("MCP tools/call must not stamp attributes.tool, got %v", attrs)
 	}
+	ctx := attr(t, captured, "gemini_cli")["mcp_context"].(map[string]any)
+	if len(ctx) != 2 || ctx["server_name"] != "linear" || ctx["tool_name"] != "search_threads" {
+		t.Fatalf("native MCP metadata must keep the server and tool names only, got %v", ctx)
+	}
+
 	if attr(t, captured, "mcp")["server"] != "linear" {
 		t.Fatalf("expected attributes.mcp.server=linear, got %v", attrs)
 	}

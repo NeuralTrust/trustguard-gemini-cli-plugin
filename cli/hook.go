@@ -50,6 +50,8 @@ type hookInput struct {
 	// toolOutput is set when a PreInvocation evaluates the tool results the
 	// model is about to read rather than the user's prompt.
 	toolOutput bool
+	// mcp is the MCP call inside an Antigravity tool call, set while normalizing stdin.
+	mcp *antigravityMCPCall
 }
 
 type antigravityToolCall struct {
@@ -203,7 +205,7 @@ func buildEvaluateRequest(cfg Config, in hookInput, hookAttrs map[string]any) (E
 			"method":  "tools/call",
 			"params": map[string]any{
 				"name":      mcpCallName(in),
-				"arguments": decodeToolArguments(in.ToolInput),
+				"arguments": toolArguments(in),
 			},
 		}
 		stampMCPServer(base.Attributes, in)
@@ -352,6 +354,9 @@ func normalizeHookInput(in *hookInput, eventHint string) {
 	if in.Cwd == "" && len(in.WorkspacePaths) > 0 {
 		in.Cwd = in.WorkspacePaths[0]
 	}
+	if in.Host == hostAntigravity {
+		in.mcp = antigravityMCP(*in)
+	}
 }
 
 func isAntigravityEvent(name string) bool {
@@ -361,6 +366,18 @@ func isAntigravityEvent(name string) bool {
 	default:
 		return false
 	}
+}
+
+// toolArguments are the arguments of the tool call under evaluation: of the MCP tool itself when Antigravity wraps
+// the call in its own tool.
+func toolArguments(in hookInput) any {
+	if in.mcp == nil {
+		return decodeToolArguments(in.ToolInput)
+	}
+	if in.mcp.Arguments == nil {
+		return map[string]any{}
+	}
+	return in.mcp.Arguments
 }
 
 func decodeToolArguments(raw json.RawMessage) any {
@@ -720,8 +737,25 @@ func stampToolName(attrs map[string]any, toolName string) {
 }
 
 // stampMCPServer records which MCP server a tool belongs to, when Gemini CLI
-// says so. Built-in tools carry no server.
+// says so. Built-in tools carry no server. For Antigravity it is the server of
+// the MCP call under attributes.tool: its name in the configuration, and its
+// address as the configuration writes it or the stdio transport. A command
+// line is never sent: its arguments can hold secrets.
 func stampMCPServer(attrs map[string]any, in hookInput) {
+	if in.mcp != nil {
+		tool, _ := attrs["tool"].(map[string]any)
+		if tool == nil {
+			tool = map[string]any{}
+		}
+		tool["server"] = in.mcp.Server
+		if u := placementURL(in.mcp.URL); u != "" {
+			tool["server_url"] = u
+		} else if in.mcp.Stdio {
+			tool["server_transport"] = "stdio"
+		}
+		attrs["tool"] = tool
+		return
+	}
 	if in.MCPContext == nil || strings.TrimSpace(in.MCPContext.ServerName) == "" {
 		return
 	}
@@ -748,6 +782,18 @@ func hookAttributes(raw json.RawMessage) map[string]any {
 	for _, field := range hookContentFields {
 		delete(m, field)
 	}
+	// Gemini CLI's native MCP context can hold the server's address, or the
+	// command and arguments that start it. TrustGuard reads the connection and
+	// tool names only, so nothing else of it is sent.
+	if ctx, ok := m["mcp_context"].(map[string]any); ok {
+		kept := map[string]any{}
+		for _, key := range []string{"server_name", "tool_name"} {
+			if v, ok := ctx[key]; ok {
+				kept[key] = v
+			}
+		}
+		m["mcp_context"] = kept
+	}
 	if call, ok := m["toolCall"].(map[string]any); ok {
 		delete(call, "args")
 	}
@@ -757,8 +803,12 @@ func hookAttributes(raw json.RawMessage) map[string]any {
 // mcpCallName is the JSON-RPC tools/call name: the server's own tool name
 // when Gemini CLI provides mcp_context, otherwise the tool name as the hook
 // received it. Gemini CLI registers MCP tools as <server>__<tool>, and the
-// server (including the TrustGate gateway) only knows <tool>.
+// server (including the TrustGate gateway) only knows <tool>. For an MCP call
+// Antigravity reports through its own tool, it is the MCP tool.
 func mcpCallName(in hookInput) string {
+	if in.mcp != nil {
+		return in.mcp.Tool
+	}
 	if in.MCPContext != nil {
 		if name := strings.TrimSpace(in.MCPContext.ToolName); name != "" {
 			return name
