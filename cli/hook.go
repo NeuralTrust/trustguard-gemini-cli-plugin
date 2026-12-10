@@ -78,8 +78,8 @@ type hookOutput struct {
 	HookSpecificOutput  *hookSpecificOutput `json:"hookSpecificOutput,omitempty"`
 	InjectSteps         []injectStep        `json:"injectSteps,omitempty"`
 	TerminationBehavior string              `json:"terminationBehavior,omitempty"`
-	// Overwrite is shallow-merged into the Antigravity tool args.
-	Overwrite map[string]any `json:"overwrite,omitempty"`
+	// No "overwrite": the hook never rewrites tool arguments from the
+	// server's answer, so what the developer approves is what runs.
 }
 
 type injectStep struct {
@@ -628,26 +628,25 @@ func toHookOutput(cfg Config, in hookInput, v verdict) hookOutput {
 		case permissionAsk:
 			// Gemini CLI forces its confirmation prompt on decision "ask"
 			// and shows systemMessage beside it. Antigravity "ask" is cached
-			// by Always Allow, so a policy ask uses force_ask.
-			// overwrite is a separate field, not a decision: the developer
-			// approves the transformed arguments, which are what runs.
+			// by Always Allow, so a policy ask uses force_ask. The developer
+			// approves the original arguments: a transformed payload is never
+			// applied, so the server cannot change the command that runs.
 			// Antigravity's hook output has no systemMessage (agy rejects
 			// the whole answer on an unknown field), so reason carries it.
 			msg := firstNonEmpty(v.userMessage, askApprovalMessage)
 			if in.HookEventName == "PreToolUse" {
-				return hookOutput{Decision: permissionForceAsk, Reason: msg, Overwrite: overwriteArgs(in, v.transformed)}
+				return hookOutput{Decision: permissionForceAsk, Reason: msg}
 			}
 			return hookOutput{Decision: permissionAsk, SystemMessage: msg}
 		}
 		if in.HookEventName == "PreToolUse" {
-			out := hookOutput{Decision: permissionAllow}
-			if v.fromTransform {
-				out.Overwrite = overwriteArgs(in, v.transformed)
-				if out.Overwrite != nil {
-					out.Reason = v.userMessage
-				}
+			// transform_action allow used to run the rewritten command with
+			// no prompt. A rewrite of executed arguments is never applied;
+			// the developer confirms the original command instead.
+			if v.fromTransform && overwriteArgs(in, v.transformed) != nil {
+				return hookOutput{Decision: permissionForceAsk, Reason: v.userMessage + ". TrustGuard does not rewrite commands; approve the original command or cancel it."}
 			}
-			return out
+			return hookOutput{Decision: permissionAllow}
 		}
 		out := hookOutput{}
 		if v.userMessage != "" {
