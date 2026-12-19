@@ -144,6 +144,8 @@ def smoke_test(root: Path) -> None:
         "TRUSTGUARD_API_KEY": "tgk_smoke",
         "TRUSTGUARD_DATA_URL": "http://127.0.0.1:9",
         "TRUSTGUARD_FAIL_MODE": "closed",
+        # A TrustSensor agent's broker would evaluate for real and allow.
+        "TRUSTGUARD_BROKER": "off",
     })
     proc = subprocess.run(
         ["node", str(hook), "PreToolUse"],

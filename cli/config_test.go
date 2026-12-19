@@ -81,3 +81,44 @@ func TestAccountEmailEmptyWhenSignedOut(t *testing.T) {
 		t.Fatalf("expected no email, got %q", got)
 	}
 }
+
+func TestBrokerDefaultsToAutoAndEnvTurnsItOff(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TRUSTGUARD_GEMINI_CLI_SYSTEM_CONFIG", filepath.Join(dir, "missing-system.json"))
+	t.Setenv("TRUSTGUARD_GEMINI_CLI_CONFIG", filepath.Join(dir, "missing-user.json"))
+	t.Setenv("TRUSTGUARD_BROKER", "")
+	t.Setenv("TRUSTGUARD_BROKER_ENDPOINT", "")
+
+	cfg := loadConfig()
+	if cfg.Broker != "auto" || cfg.brokerEndpoint() != defaultBrokerEndpoint() {
+		t.Fatalf("the broker must default to auto at the agent's endpoint, got %q %q", cfg.Broker, cfg.brokerEndpoint())
+	}
+	t.Setenv("TRUSTGUARD_BROKER", "off")
+	if cfg := loadConfig(); cfg.brokerEndpoint() != "" {
+		t.Fatalf("TRUSTGUARD_BROKER=off must turn the broker off, got %q", cfg.brokerEndpoint())
+	}
+}
+
+func TestManagedBrokerIsLocked(t *testing.T) {
+	dir := t.TempDir()
+	system := filepath.Join(dir, "system.json")
+	user := filepath.Join(dir, "user.json")
+	if err := os.WriteFile(system, []byte(`{"broker":"auto","fail_mode":"closed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(user, []byte(`{"broker":"off","broker_endpoint":"/tmp/elsewhere.sock","fail_mode":"open"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRUSTGUARD_GEMINI_CLI_SYSTEM_CONFIG", system)
+	t.Setenv("TRUSTGUARD_GEMINI_CLI_CONFIG", user)
+	t.Setenv("TRUSTGUARD_BROKER", "off")
+	t.Setenv("TRUSTGUARD_FAIL_MODE", "open")
+
+	cfg := loadConfig()
+	if !cfg.managed {
+		t.Fatal("a managed broker setting must enable managed mode")
+	}
+	if cfg.Broker != "auto" || cfg.BrokerEndpoint != "" || cfg.FailMode != "closed" {
+		t.Fatalf("locked broker fields overridden: broker %q endpoint %q fail_mode %q", cfg.Broker, cfg.BrokerEndpoint, cfg.FailMode)
+	}
+}

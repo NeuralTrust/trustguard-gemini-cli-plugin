@@ -48,8 +48,31 @@ build instead.
 
 System settings override user and workspace settings, so developers cannot
 remove the hooks or set `hooksConfig.enabled` to false. With a managed
-`api_key` present, `api_key`, `data_url` and `fail_mode` cannot be overridden
-from the user file or the environment either.
+`api_key` (or `broker`) present, `api_key`, `data_url`, `fail_mode` and
+`broker` cannot be overridden from the user file or the environment either.
+
+### With the TrustSensor endpoint agent
+
+Where the TrustSensor endpoint agent runs, the hook evaluates through its
+local broker (`/var/run/trustsensor/broker.sock` on macOS,
+`/run/trustsensor/broker.sock` on Linux, `\\.\pipe\TrustSensor.Broker` on
+Windows) before anything else, as hook `gemini_cli` (`antigravity` for
+Antigravity's hooks). The agent authenticates the device to TrustGuard and
+states who ran the hook (the MDM email of the OS account), so the device needs
+no `tgk_…` key.
+
+| The broker | The hook |
+| --- | --- |
+| Serves the hook | Uses TrustGuard's answer; a TrustGuard error applies `fail_mode` |
+| Is absent, or answers `not_configured` | Evaluates with `api_key` as before; without one, allows |
+| Answers `unavailable` | Applies `fail_mode` (it does not fall back to the key) |
+
+The hook uses the socket only if root owns it and its directory; on Windows,
+only a pipe the system owns. `"broker": "off"` (or `TRUSTGUARD_BROKER=off`)
+always uses the key. A `broker` setting in the managed file locks it, as
+`api_key` does, so a fleet where every device runs the agent can ship
+`{"broker": "auto", "fail_mode": "closed"}` without a key. Agent side:
+TrustSensor `docs/broker.md`.
 
 ## Event → evaluation mapping
 
@@ -145,7 +168,7 @@ environment variables winning unless MDM managed mode locks the field:
 | Field | Env | Default | Meaning |
 |---|---|---|---|
 | `data_url` | `TRUSTGUARD_DATA_URL` | `http://localhost:8081` | TrustGuard data-plane base URL |
-| `api_key` | `TRUSTGUARD_API_KEY` | — | Collector API key (`tgk_…`). Without it every event is allowed |
+| `api_key` | `TRUSTGUARD_API_KEY` | — | Collector API key (`tgk_…`). Without it, and without a TrustSensor broker serving the hook, every event is allowed |
 | `fail_mode` | `TRUSTGUARD_FAIL_MODE` | `open` | `open` allows, `closed` denies when TrustGuard is unreachable |
 | `transform_action` | `TRUSTGUARD_TRANSFORM_ACTION` | `ask` | What a DLP `transform` verdict does on `BeforeTool`: `ask`, `deny` or `allow` |
 | `report_notice` | — | `true` | Show report-only findings to the developer |
@@ -153,6 +176,8 @@ environment variables winning unless MDM managed mode locks the field:
 | `max_content_bytes` | — | `262144` | Tool result bytes sent to the guard |
 | `consumer_id` | `TRUSTGUARD_CONSUMER_ID` | — | Sent as `consumer_id` when set |
 | `events` | — | all on | Disable events, e.g. `{"AfterTool": false}` |
+| `broker` | `TRUSTGUARD_BROKER` | `auto` | `auto` evaluates through the TrustSensor agent's broker where it serves the hook; `off` always uses `api_key` |
+| `broker_endpoint` | `TRUSTGUARD_BROKER_ENDPOINT` | the agent's socket or pipe | Replaces the broker's endpoint (tests) |
 
 ## Repository layout
 

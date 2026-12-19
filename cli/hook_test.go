@@ -7,13 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
 
 func testConfig(url string) Config {
-	cfg := Config{DataURL: url, APIKey: "tgk_test", ConsumerID: "gemini:test"}
+	cfg := Config{DataURL: url, APIKey: "tgk_test", ConsumerID: "gemini:test", Broker: "off"}
 	cfg.applyDefaults()
 	return cfg
 }
@@ -514,7 +515,8 @@ func TestAfterToolEmptyResponseSkipsEvaluate(t *testing.T) {
 }
 
 func TestMissingAPIKeyAllows(t *testing.T) {
-	cfg := Config{}
+	// No key and no TrustSensor broker on the device.
+	cfg := Config{BrokerEndpoint: filepath.Join(t.TempDir(), "broker.sock")}
 	cfg.applyDefaults()
 	out := invokeHook(t, cfg, map[string]any{
 		"hook_event_name": "BeforeAgent",
