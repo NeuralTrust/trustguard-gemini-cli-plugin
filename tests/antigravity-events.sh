@@ -27,6 +27,7 @@ run_event() {
         TRUSTGUARD_API_KEY=tgk_smoke \
         TRUSTGUARD_DATA_URL=http://127.0.0.1:9 \
         TRUSTGUARD_FAIL_MODE=closed \
+        TRUSTGUARD_BROKER=off \
         "$TEST_ROOT/trustguard-gemini-cli" hook "$event"
 }
 

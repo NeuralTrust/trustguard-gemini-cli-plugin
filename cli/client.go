@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,24 +60,41 @@ type FindingOutcome struct {
 type guardClient struct {
 	baseURL string
 	apiKey  string
-	http    *http.Client
+	// broker is the TrustSensor broker's endpoint; empty when the broker is off.
+	broker string
+	// hook is the hook type the broker evaluates for (gemini_cli or antigravity).
+	hook string
+	http *http.Client
 }
 
-func newGuardClient(cfg Config) *guardClient {
+func newGuardClient(cfg Config, hook string) *guardClient {
 	return &guardClient{
 		baseURL: strings.TrimRight(cfg.DataURL, "/"),
 		apiKey:  cfg.APIKey,
+		broker:  cfg.brokerEndpoint(),
+		hook:    hook,
 		http:    &http.Client{Timeout: cfg.timeout()},
 	}
 }
 
-// Evaluate posts one payload to /v1/evaluate. Detections come back as HTTP 200;
-// any non-200 (auth, validation, rate limit, outage) is returned as an error so
-// the caller applies the configured fail mode.
+// Evaluate evaluates one payload: through the TrustSensor broker when it
+// serves this hook on the device, else with the API key at /v1/evaluate
+// (errNoKey without one). Detections come back as HTTP 200; any non-200
+// (auth, validation, rate limit, outage) or broker failure is returned as an
+// error so the caller applies the configured fail mode.
 func (c *guardClient) Evaluate(ctx context.Context, req EvaluateRequest) (*EvaluateResponse, error) {
 	raw, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("encode evaluate request: %w", err)
+	}
+	if c.broker != "" {
+		res, err := viaBroker(ctx, c.broker, c.hook, raw)
+		if !errors.Is(err, errNoBroker) {
+			return res, err
+		}
+	}
+	if c.apiKey == "" {
+		return nil, errNoKey
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/evaluate", bytes.NewReader(raw))
 	if err != nil {

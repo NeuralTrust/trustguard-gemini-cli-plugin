@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -139,10 +140,6 @@ func runHook(stdin io.Reader, stdout io.Writer, cfg Config, eventHint string) er
 }
 
 func decideEvent(cfg Config, in hookInput, hookAttrs map[string]any) hookOutput {
-	if cfg.APIKey == "" {
-		logf("TRUSTGUARD_API_KEY missing; allowing %s without evaluation", in.HookEventName)
-		return passthrough(in)
-	}
 	if !cfg.eventEnabled(in.HookEventName) {
 		return passthrough(in)
 	}
@@ -155,7 +152,11 @@ func decideEvent(cfg Config, in hookInput, hookAttrs map[string]any) hookOutput 
 
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.timeout())
 	defer cancel()
-	res, err := newGuardClient(cfg).Evaluate(ctx, req)
+	res, err := newGuardClient(cfg, brokerHook(in)).Evaluate(ctx, req)
+	if errors.Is(err, errNoKey) {
+		logf("TRUSTGUARD_API_KEY missing and no TrustSensor broker; allowing %s without evaluation", in.HookEventName)
+		return passthrough(in)
+	}
 	if err != nil {
 		return failModeOutput(cfg, in, err)
 	}
@@ -301,6 +302,14 @@ func sourceApplication(in hookInput) string {
 		return "antigravity-plugin"
 	}
 	return "gemini-cli-plugin"
+}
+
+// brokerHook is the hook type the TrustSensor broker evaluates the event for.
+func brokerHook(in hookInput) string {
+	if in.Host == hostAntigravity {
+		return brokerHookAntigravity
+	}
+	return brokerHookGeminiCLI
 }
 
 func attributeKey(in hookInput) string {
