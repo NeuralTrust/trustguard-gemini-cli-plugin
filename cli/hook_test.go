@@ -996,7 +996,7 @@ func TestAntigravityAttributesCarryEventMetadataOnly(t *testing.T) {
 		"PreToolUse":    {"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": content}}},
 		"PostToolUse": {
 			"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": content}},
-			"result":   map[string]any{"output": content}, "error": content,
+			"result":   content, "error": content,
 		},
 		"PostInvocation": {"invocationNum": 0},
 		"Stop":           {"terminationReason": "error", "error": content},
