@@ -158,6 +158,10 @@ under that type. Without this file Antigravity uses the key in `gemini-cli.json`
 If that key is of a Gemini CLI integration, controls that tell an agent's own tools
 from MCP tools do not work as expected.
 
+Outside managed mode, `TRUSTGUARD_API_KEY` replaces the key of both hosts, and
+with `TRUSTGUARD_GEMINI_CLI_CONFIG` set `antigravity.json` is not read. Unset them
+where both hosts run.
+
 > **Already using a Gemini CLI key for Antigravity?** Before you change it:
 >
 > 1. Create a Google Antigravity integration and assign it the same policy.

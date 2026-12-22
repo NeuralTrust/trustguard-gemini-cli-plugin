@@ -68,6 +68,6 @@ antigravity.json next to it, which wins, and managed mode locks its enforcement 
   TRUSTGUARD_FAIL_MODE           open|closed on guard errors (default open)
   TRUSTGUARD_TIMEOUT_MS          evaluate timeout in ms      (default 5000)
   TRUSTGUARD_BROKER              auto|off: evaluate through the TrustSensor agent's broker (default auto)
-  TRUSTGUARD_GEMINI_CLI_CONFIG   alternative config file path
+  TRUSTGUARD_GEMINI_CLI_CONFIG   alternative config file path; antigravity.json is then not read
 `)
 }
