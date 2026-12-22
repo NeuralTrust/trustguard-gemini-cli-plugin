@@ -213,7 +213,7 @@ environment variables winning unless MDM managed mode locks the field:
 | `transform_action` | `TRUSTGUARD_TRANSFORM_ACTION` | `ask` | What a DLP `transform` verdict does on `BeforeTool`: `ask`, `deny` or `allow` |
 | `report_notice` | — | `true` | Show report-only findings to the developer |
 | `timeout_ms` | `TRUSTGUARD_TIMEOUT_MS` | `5000` | Per-call evaluate timeout |
-| `max_content_bytes` | — | `262144` | Tool result bytes sent to the guard in one request. Gemini CLI results are cut there; Antigravity's go in chunks |
+| `max_content_bytes` | — | `262144` | Tool result bytes sent to the guard in one request. Larger Antigravity outputs go in chunks |
 | `consumer_id` | `TRUSTGUARD_CONSUMER_ID` | — | Sent as `consumer_id` when set |
 | `prompt_enforcement` | `TRUSTGUARD_PROMPT_ENFORCEMENT` | `block` | Antigravity only: `block`, `inject`, `inject_terminate` or `off` |
 | `events` | — | all on | Disable events, e.g. `{"AfterTool": false}` |

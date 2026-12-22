@@ -62,6 +62,9 @@ func defaultBrokerEndpoint() string {
 func viaBroker(ctx context.Context, endpoint, hook string, body []byte) (*EvaluateResponse, error) {
 	conn, err := dialBroker(ctx, endpoint)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("call the TrustSensor broker: %w", ctx.Err())
+		}
 		return nil, fmt.Errorf("%w: %v", errNoBroker, err)
 	}
 	defer conn.Close()

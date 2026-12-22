@@ -129,13 +129,13 @@ func evaluateChunks(ctx context.Context, cfg Config, in hookInput, base Evaluate
 	masked := make([]string, len(chunks))
 	readable := true
 	var failed error
+	noKey := 0
 	for i, v := range verdicts {
 		masked[i] = chunks[i].text
-		if errors.Is(errs[i], errNoKey) {
-			logNoKey(in)
-			return passthrough(in)
-		}
 		if errs[i] != nil {
+			if errors.Is(errs[i], errNoKey) {
+				noKey++
+			}
 			if failed == nil || errors.Is(failed, context.Canceled) {
 				failed = errs[i]
 			}
@@ -147,6 +147,10 @@ func evaluateChunks(ctx context.Context, cfg Config, in hookInput, base Evaluate
 			readable = readable && ok
 		}
 		merged = strongerVerdict(merged, v)
+	}
+	if noKey == len(chunks) {
+		logNoKey(in)
+		return passthrough(in)
 	}
 	if merged.permission != permissionDeny && failed != nil {
 		if closed {
@@ -178,7 +182,9 @@ func runChunks(ctx context.Context, cfg Config, in hookInput, base EvaluateReque
 				res, err := client.Evaluate(ctx, chunkRequest(base, in, chunks[i].text, i+1, len(chunks)))
 				if err != nil {
 					errs[i] = fmt.Errorf("chunk %d of %d: %w", i+1, len(chunks), err)
-					if stopOnError || errors.Is(err, errNoKey) {
+					// Without a broker or a key every chunk has to say so, or
+					// it would look like the ones cancelled here.
+					if stopOnError && !errors.Is(err, errNoKey) {
 						cancel()
 					}
 					continue

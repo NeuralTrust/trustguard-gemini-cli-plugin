@@ -33,7 +33,7 @@ type Config struct {
 	// TimeoutMS bounds each /v1/evaluate call.
 	TimeoutMS int `json:"timeout_ms"`
 	// MaxContentBytes is the most tool output sent to the guard in one request.
-	// Antigravity's larger outputs go in chunks, Gemini CLI's are truncated.
+	// Antigravity's larger outputs go in chunks.
 	MaxContentBytes int `json:"max_content_bytes"`
 	// ConsumerID is set only by MDM / TRUSTGUARD_CONSUMER_ID. When empty the
 	// evaluate request omits consumer_id; the account email still travels in
