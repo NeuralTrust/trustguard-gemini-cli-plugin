@@ -43,6 +43,11 @@ for event in ("PreInvocation", "PostInvocation", "Stop"):
 print("merged")
 PY
 
+# A user install leaves the current directory alone.
+mkdir "$TEST_ROOT/empty"
+(cd "$TEST_ROOT/empty" && env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/only-user.json" python3 "$SCRIPT" --user --skip-smoke >/dev/null)
+[ ! -e "$TEST_ROOT/empty/.agents" ] || fail "a user install wrote in the current directory"
+
 WORK="$TEST_ROOT/project"
 env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/unused.json" python3 "$SCRIPT" --workspace "$WORK" --skip-smoke >/dev/null 2>"$TEST_ROOT/alone.err"
 [ -f "$WORK/.agents/hooks.json" ] || fail "workspace hooks.json was not written"
@@ -65,9 +70,11 @@ env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/others.json" python3 "$SCRIPT" --wo
 [ ! -s "$TEST_ROOT/others.err" ] || fail "warned about hooks that are not TrustGuard's: $(cat "$TEST_ROOT/others.err")"
 
 # An unreadable user file does not break a workspace install.
-printf 'not json' > "$TEST_ROOT/broken.json"
-env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/broken.json" python3 "$SCRIPT" --workspace "$WORK" --skip-smoke >/dev/null \
-    || fail "a broken user file stopped the workspace install"
+for broken in 'not json' 5; do
+    printf '%s' "$broken" > "$TEST_ROOT/broken.json"
+    env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/broken.json" python3 "$SCRIPT" --workspace "$WORK" --skip-smoke >/dev/null \
+        || fail "a user file with $broken stopped the workspace install"
+done
 
 # Smoke test, as on a clean machine: the only binary is the versioned one the
 # bootstrap downloads into the bin dir.
