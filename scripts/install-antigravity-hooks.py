@@ -108,7 +108,7 @@ def has_trustguard(path: Path) -> bool:
 
 
 def warn_if_duplicated(workspace: Path, user: Path) -> None:
-    if has_trustguard(workspace) and has_trustguard(user):
+    if has_trustguard(workspace) and has_trustguard(user) and not workspace.samefile(user):
         print(
             f"warning: {HOOK_NAME} is in both {user} and {workspace}. Antigravity runs both, so every event "
             f"is evaluated twice. Delete the {HOOK_NAME} entry from one of them.",

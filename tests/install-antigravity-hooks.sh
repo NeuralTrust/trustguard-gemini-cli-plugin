@@ -64,6 +64,11 @@ grep -q 'evaluated twice' "$TEST_ROOT/new.err" || fail "no warning when one run 
 (cd "$WORK" && env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/later-user.json" python3 "$SCRIPT" --user --skip-smoke >/dev/null 2>"$TEST_ROOT/later.err")
 grep -q 'evaluated twice' "$TEST_ROOT/later.err" || fail "no warning when the user install runs second, from the project"
 
+# One file reached by two paths is one entry.
+ln -s "$WORK/.agents/hooks.json" "$TEST_ROOT/linked.json"
+env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/linked.json" python3 "$SCRIPT" --workspace "$WORK" --skip-smoke >/dev/null 2>"$TEST_ROOT/linked.err"
+[ ! -s "$TEST_ROOT/linked.err" ] || fail "warned about a single file: $(cat "$TEST_ROOT/linked.err")"
+
 # Someone else's hooks in the user file are not a duplicate.
 printf '%s\n' '{"existing":{}}' > "$TEST_ROOT/others.json"
 env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/others.json" python3 "$SCRIPT" --workspace "$WORK" --skip-smoke >/dev/null 2>"$TEST_ROOT/others.err"
