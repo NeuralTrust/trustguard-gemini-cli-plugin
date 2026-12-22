@@ -168,6 +168,7 @@ func managedConfigPaths(host string) []string {
 //   - Managed (enterprise): the MDM system file carries an api_key or a
 //     broker setting. Everything that decides how a rule is applied comes from
 //     that file; the user file and env only set report_notice and consumer_id.
+//     ci is not a setting: it always comes from the CI variable.
 //   - Local / BYO: no managed key. User file then env win, as before.
 func loadConfig(host string) Config {
 	cfg := readConfigFiles(systemConfigPaths(host))
