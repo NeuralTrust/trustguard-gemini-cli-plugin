@@ -156,7 +156,7 @@ DLP `transform` asks (`force_ask`) on the original command, also with
 | `PostInvocation` | `llm` | output | `errorMessage` and `terminationBehavior: terminate` when the reply is blocked |
 | `Stop` | `llm` | output | `{}` |
 
-`source.application` is `antigravity-plugin` and the raw payload is
+`source.application` is `antigravity-plugin` and the event's metadata is
 `attributes.antigravity`. Shell input is `toolCall.args.CommandLine`.
 
 Install downloads the pinned binary when it is missing, runs `PreToolUse`
@@ -197,7 +197,7 @@ Antigravity.
 `attributes.user.email` is the signed-in Google account from
 `~/.gemini/google_accounts.json` (`GEMINI_CLI_HOME` honoured). `consumer_id` is
 only sent when set via `TRUSTGUARD_CONSUMER_ID` or `consumer_id` in config;
-otherwise it is omitted. The Gemini CLI payload travels in
+otherwise it is omitted. The Gemini CLI event's metadata travels in
 `attributes.gemini_cli`.
 
 Model traffic is not inspected by these hooks. To govern it, point Gemini CLI

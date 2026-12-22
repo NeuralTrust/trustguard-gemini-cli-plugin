@@ -988,3 +988,44 @@ func TestAntigravityFailClosedDeniesPreToolUse(t *testing.T) {
 		t.Fatalf("fail-closed telemetry must not stop the agent, got %+v", telemetry)
 	}
 }
+
+func TestAntigravityAttributesCarryEventMetadataOnly(t *testing.T) {
+	const content = "zebra-lantern"
+	cases := map[string]map[string]any{
+		"PreInvocation": {"invocationNum": 0},
+		"PreToolUse":    {"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": content}}},
+		"PostToolUse": {
+			"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": content}},
+			"result":   map[string]any{"output": content}, "error": content,
+		},
+		"PostInvocation": {"invocationNum": 0},
+		"Stop":           {"terminationReason": "error", "error": content},
+	}
+	for event, input := range cases {
+		t.Run(event, func(t *testing.T) {
+			input["conversationId"] = "conv_1"
+			input["stepIdx"] = 4
+			input["modelName"] = "gemini-3.6-flash-medium"
+			input["lastUserInput"] = content
+			srv, captured := stubGuard(t, EvaluateResponse{Status: "allow"})
+			_ = invokeHookEvent(t, testConfig(srv.URL), event, input)
+
+			attrs, err := json.Marshal((*captured)["attributes"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(attrs), content) {
+				t.Fatalf("attributes must carry metadata only, got %s", attrs)
+			}
+			ag := attr(t, captured, "antigravity")
+			if ag["conversationId"] != "conv_1" || ag["stepIdx"] != float64(4) || ag["modelName"] != "gemini-3.6-flash-medium" {
+				t.Fatalf("the event's metadata must be kept, got %v", ag)
+			}
+			if _, sent := input["toolCall"]; sent {
+				if call, _ := ag["toolCall"].(map[string]any); call["name"] != "run_command" {
+					t.Fatalf("the tool's name must be kept, got %v", ag)
+				}
+			}
+		})
+	}
+}
