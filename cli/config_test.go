@@ -156,3 +156,19 @@ func TestCIVariable(t *testing.T) {
 		})
 	}
 }
+
+// Managed mode locks Antigravity's settings, but ci describes the machine.
+func TestCIVariableInManagedMode(t *testing.T) {
+	system := filepath.Join(t.TempDir(), "system.json")
+	if err := os.WriteFile(system, []byte(`{"api_key":"tgk_managed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRUSTGUARD_GEMINI_CLI_SYSTEM_CONFIG", system)
+	t.Setenv("TRUSTGUARD_GEMINI_CLI_CONFIG", filepath.Join(t.TempDir(), "missing-user.json"))
+	t.Setenv("CI", "true")
+	for _, host := range []string{hostGeminiCLI, hostAntigravity} {
+		if cfg := loadConfig(host); !cfg.managed || !cfg.ci {
+			t.Errorf("%s: managed=%v ci=%v, want both", host, cfg.managed, cfg.ci)
+		}
+	}
+}

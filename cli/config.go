@@ -175,7 +175,7 @@ func loadConfig(host string) Config {
 	applyOverlay(&cfg, readConfigFiles(userConfigPaths(host)))
 	applyEnv(&cfg)
 	if cfg.managed {
-		managed.ReportNotice, managed.ConsumerID = cfg.ReportNotice, cfg.ConsumerID
+		managed.ReportNotice, managed.ConsumerID, managed.ci = cfg.ReportNotice, cfg.ConsumerID, cfg.ci
 		cfg = managed
 	}
 	cfg.applyDefaults(host)
