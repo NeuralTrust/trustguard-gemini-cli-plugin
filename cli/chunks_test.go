@@ -38,7 +38,7 @@ func chunkGuard(t *testing.T, limit int, answer func(text string, w http.Respons
 		answer(text, w)
 	}))
 	t.Cleanup(srv.Close)
-	cfg := testConfig(srv.URL)
+	cfg := antigravityConfig(srv.URL)
 	cfg.MaxContentBytes = limit
 	return cfg, calls
 }

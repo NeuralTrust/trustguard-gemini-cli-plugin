@@ -48,7 +48,7 @@ func TestAntigravityPromptFollowsTheRule(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, _ := stubGuard(t, tc.response)
-			cfg := testConfig(srv.URL)
+			cfg := antigravityConfig(srv.URL)
 			cfg.TransformAction, cfg.PromptEnforcement = tc.transform, tc.enforcement
 			out := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{
 				"conversationId": "c", "invocationNum": 0, "transcriptPath": writeTranscript(t, pendingPromptTranscript),
@@ -66,7 +66,7 @@ func TestAntigravityPromptFollowsTheRule(t *testing.T) {
 // A blocked prompt stays in the conversation, so the next model call reads it.
 func TestAntigravityEvaluatesEveryUnansweredPrompt(t *testing.T) {
 	srv, captured := stubGuard(t, EvaluateResponse{Status: "allow"})
-	invokeHookEvent(t, testConfig(srv.URL), "PreInvocation", map[string]any{
+	invokeHookEvent(t, antigravityConfig(srv.URL), "PreInvocation", map[string]any{
 		"conversationId": "c", "invocationNum": 0, "lastUserInput": "and now?",
 		"transcriptPath": writeTranscript(t, `{"type":"USER_INPUT","content":"<USER_REQUEST>answered</USER_REQUEST>"}
 {"type":"PLANNER_RESPONSE","content":"ok"}
@@ -83,7 +83,7 @@ func TestAntigravityEvaluatesEveryUnansweredPrompt(t *testing.T) {
 func TestAntigravityPromptWithoutTranscript(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.jsonl")
 	srv, captured := stubGuard(t, blockResponse("jailbreak", "x"))
-	cfg := testConfig(srv.URL)
+	cfg := antigravityConfig(srv.URL)
 
 	out := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{"conversationId": "c", "invocationNum": 0, "lastUserInput": "the prompt", "transcriptPath": missing})
 	if got := evaluatedText(t, captured); got != "the prompt" || out.TerminationBehavior != "terminate" {
@@ -123,7 +123,7 @@ func TestAntigravityToolResultFollowsTheRule(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, captured := stubGuard(t, tc.response)
-			cfg := testConfig(srv.URL)
+			cfg := antigravityConfig(srv.URL)
 			if tc.action != "" {
 				cfg.TransformAction = tc.action
 			}
@@ -156,7 +156,7 @@ func TestAntigravityFailClosedStopsWhatItCanStop(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(srv.Close)
-	cfg := testConfig(srv.URL)
+	cfg := antigravityConfig(srv.URL)
 	cfg.FailMode = "closed"
 
 	prompt := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{"conversationId": "c", "lastUserInput": "hi"})
@@ -248,7 +248,7 @@ const (
 
 func TestAntigravityChecksEachToolOutputOnce(t *testing.T) {
 	srv, captured := stubGuard(t, blockResponse("prompt_injection", "x"))
-	out := invokeHookEvent(t, testConfig(srv.URL), "PreInvocation", map[string]any{
+	out := invokeHookEvent(t, antigravityConfig(srv.URL), "PreInvocation", map[string]any{
 		"conversationId": "c", "rootConversationId": "c", "invocationNum": 1, "transcriptPath": writeTranscript(t, toolCallStep+doneStep),
 	})
 	if len(*captured) != 0 || len(out.InjectSteps) != 0 {
@@ -266,7 +266,7 @@ func TestAntigravityStopsBeforeTheModelReadsABlockedToolError(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, captured := stubGuard(t, blockResponse("prompt_injection", "x"))
-			out := invokeHookEvent(t, testConfig(srv.URL), "PreInvocation", map[string]any{
+			out := invokeHookEvent(t, antigravityConfig(srv.URL), "PreInvocation", map[string]any{
 				"conversationId": "c", "rootConversationId": "c", "invocationNum": tc.num, "lastUserInput": "go",
 				"transcriptPath": writeTranscript(t, tc.transcript),
 			})
@@ -288,7 +288,7 @@ func TestAntigravityChecksAPromptMissingFromTheTranscript(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, captured := stubGuard(t, blockResponse("jailbreak", "x"))
-			out := invokeHookEvent(t, testConfig(srv.URL), "PreInvocation", map[string]any{
+			out := invokeHookEvent(t, antigravityConfig(srv.URL), "PreInvocation", map[string]any{
 				"conversationId": "c", "rootConversationId": "c", "invocationNum": 0, "lastUserInput": "new one",
 				"transcriptPath": writeTranscript(t, tc.transcript),
 			})
@@ -344,7 +344,7 @@ func TestManagedAntigravityFileKeepsManagedMode(t *testing.T) {
 
 func TestAntigravityChecksToolOutputWithPostToolUseOff(t *testing.T) {
 	srv, captured := stubGuard(t, blockResponse("prompt_injection", "x"))
-	cfg := testConfig(srv.URL)
+	cfg := antigravityConfig(srv.URL)
 	cfg.Events = map[string]bool{"PostToolUse": false}
 	out := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{
 		"conversationId": "c", "rootConversationId": "c", "invocationNum": 1, "transcriptPath": writeTranscript(t, toolCallStep+doneStep),
@@ -357,7 +357,7 @@ func TestAntigravityChecksToolOutputWithPostToolUseOff(t *testing.T) {
 // Antigravity discards the whole answer on a field the event does not document.
 func TestAntigravityBlockedReplyEndsTheTurn(t *testing.T) {
 	srv, _ := stubGuard(t, blockResponse("secret", "dlp"))
-	raw := invokeHookEventRaw(t, testConfig(srv.URL), "PostInvocation", map[string]any{
+	raw := invokeHookEventRaw(t, antigravityConfig(srv.URL), "PostInvocation", map[string]any{
 		"conversationId": "c", "transcriptPath": writeTranscript(t, `{"type":"PLANNER_RESPONSE","content":"the reply"}`+"\n"),
 	})
 	want := `{"injectSteps":[{"errorMessage":{"userMessage":"TrustGuard blocked this reply: secret (dlp)."}}],"terminationBehavior":"terminate"}`
@@ -382,7 +382,7 @@ func TestAntigravityPromptTheHookCannotSee(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, _ := stubGuard(t, EvaluateResponse{Status: "allow"})
-			cfg := testConfig(srv.URL)
+			cfg := antigravityConfig(srv.URL)
 			cfg.FailMode = "closed"
 			out := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{
 				"conversationId": "c", "rootConversationId": tc.root, "invocationNum": tc.num, "lastUserInput": tc.last,
@@ -416,7 +416,7 @@ func TestAntigravityFailClosedSaysWhatFailed(t *testing.T) {
 
 func TestAntigravityChecksToolOutputBeforeAnUnreadablePrompt(t *testing.T) {
 	srv, captured := stubGuard(t, blockResponse("prompt_injection", "x"))
-	out := invokeHookEvent(t, testConfig(srv.URL), "PreInvocation", map[string]any{
+	out := invokeHookEvent(t, antigravityConfig(srv.URL), "PreInvocation", map[string]any{
 		"conversationId": "c", "rootConversationId": "c", "invocationNum": 0, "lastUserInput": "",
 		"transcriptPath": writeTranscript(t, toolCallStep+failedStep),
 	})

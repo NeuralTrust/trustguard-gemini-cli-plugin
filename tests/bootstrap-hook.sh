@@ -1,7 +1,7 @@
 #!/bin/sh
 # Exercises the Node bootstrap: with a binary on the PATH, in the bin dir under
 # the stable name, and under the versioned name, the hook payload must reach it
-# unchanged; with nothing installed and no pinned checksum it must fail open.
+# unchanged; with nothing installed it must follow fail_mode.
 set -eu
 
 ROOT=$(cd -- "$(dirname "$0")/.." && pwd)
@@ -54,6 +54,49 @@ actual=$(
             TRUSTGUARD_GEMINI_CLI_DOWNLOAD_BASE="http://127.0.0.1:9" node "$HOOK" 2>/dev/null
 )
 [ "$actual" = "{}" ] || fail "bootstrap without a binary must fail open, got: $actual"
+
+# The cases below must not read this machine's own configuration.
+USER_CONFIG="$TEST_ROOT/user.json"
+SYSTEM_CONFIG="$TEST_ROOT/system.json"
+LOCK="$BIN_DIR/install-gemini-cli-$VERSION.lock"
+hook_without_binary() {
+    printf '%s\n' "$PAYLOAD" |
+        env PATH="$PATH_DIR:$PATH" TRUSTGUARD_GEMINI_CLI_BIN_DIR="$BIN_DIR" \
+            TRUSTGUARD_GEMINI_CLI_CONFIG="$USER_CONFIG" \
+            TRUSTGUARD_GEMINI_CLI_SYSTEM_CONFIG="$SYSTEM_CONFIG" \
+            TRUSTGUARD_GEMINI_CLI_DOWNLOAD_BASE="https://127.0.0.1:9" "$@" node "$HOOK" 2>/dev/null
+}
+expect() {
+    case "$2" in
+        $3) ;;
+        *) fail "$1, got: $2" ;;
+    esac
+}
+DENY='{"decision":"deny","reason":*}'
+
+rm -rf "$LOCK"
+printf '{"fail_mode":"closed"}' > "$USER_CONFIG"
+expect 'without a binary, closed must deny' "$(hook_without_binary)" "$DENY"
+expect 'the environment wins over the user file' "$(hook_without_binary TRUSTGUARD_FAIL_MODE=open)" '{}'
+
+printf '{"api_key":"tgk_test","fail_mode":"closed"}' > "$SYSTEM_CONFIG"
+printf '{"fail_mode":"open"}' > "$USER_CONFIG"
+expect 'a managed fail_mode must win' "$(hook_without_binary TRUSTGUARD_FAIL_MODE=open)" "$DENY"
+rm -f "$SYSTEM_CONFIG" "$USER_CONFIG"
+
+# An install under way: the event waits for the binary and runs it.
+rm -rf "$LOCK"
+mkdir -p "$LOCK"
+(
+    sleep 1
+    cp "$FIXTURE" "$BIN_DIR/arriving"
+    chmod 0755 "$BIN_DIR/arriving"
+    mv "$BIN_DIR/arriving" "$BIN_DIR/trustguard-gemini-cli-$VERSION"
+) &
+expect 'the first event must wait for the binary' \
+    "$(hook_without_binary TRUSTGUARD_FAIL_MODE=closed)" "binary=trustguard-gemini-cli-$VERSION*"
+wait
+rm -rf "$LOCK" "$BIN_DIR/trustguard-gemini-cli-$VERSION"
 
 # Antigravity passes the event name; the binary must see it as `hook <Event>`.
 mkdir -p "$PATH_DIR"

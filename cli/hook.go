@@ -76,6 +76,7 @@ type mcpContext struct {
 	ServerName string `json:"server_name"`
 	ToolName   string `json:"tool_name"`
 	URL        string `json:"url"`
+	Command    string `json:"command"`
 }
 
 // hookOutput is the stdout answer, in the shape Gemini CLI parses:
@@ -157,7 +158,7 @@ func runHook(stdin io.Reader, stdout io.Writer, configFor func(host string) Conf
 		// the same deny for every event.
 		if !isAntigravityEvent(eventHint) {
 			cfg := configFor("")
-			if !errors.Is(err, errTooLarge) || cfg.FailMode != "closed" {
+			if cfg.FailMode != "closed" {
 				return err
 			}
 			return writeHookOutput(stdout, failModeOutput(cfg, hookInput{HookEventName: "AfterTool"}, err))
@@ -264,22 +265,47 @@ func evaluateReading(ctx context.Context, cfg Config, in hookInput, hookAttrs ma
 
 func evaluateEvent(ctx context.Context, cfg Config, in hookInput, hookAttrs map[string]any) hookOutput {
 	req, ok := buildEvaluateRequest(cfg, in, hookAttrs)
-	if !ok {
-		return passthrough(in)
+	out := passthrough(in)
+	if ok {
+		if text := chunkedOutput(cfg, in); text != "" {
+			out = evaluateChunks(ctx, cfg, in, req, text)
+		} else {
+			out = evaluateRequest(ctx, cfg, in, req)
+		}
 	}
-	if text := chunkedOutput(cfg, in); text != "" {
-		return evaluateChunks(ctx, cfg, in, req, text)
+	if out.Decision == permissionDeny || in.HookEventName != "AfterTool" {
+		return out
 	}
+	files := toolResponseFiles(in)
+	if len(files) == 0 {
+		return out
+	}
+	if size := filesSize(files); size > maxFileBytes {
+		return failModeOutput(cfg, in, fmt.Errorf("%w: %d bytes of files", errTooLarge, size))
+	}
+	cfg.TimeoutMS = max(cfg.TimeoutMS, fileTimeoutMS)
+	return evaluateRequest(ctx, cfg, in, filesRequest(req, files))
+}
 
+func evaluateRequest(ctx context.Context, cfg Config, in hookInput, req EvaluateRequest) hookOutput {
 	res, err := newGuardClient(cfg, brokerHook(in)).Evaluate(ctx, req)
 	if errors.Is(err, errNoKey) {
-		logNoKey(in)
-		return passthrough(in)
+		return noKeyOutput(cfg, in)
 	}
 	if err != nil {
 		return failModeOutput(cfg, in, err)
 	}
 	return toHookOutput(cfg, in, applyVerdict(cfg, res))
+}
+
+// noKeyOutput answers when nothing can evaluate the event. Antigravity allows it
+// in both fail modes.
+func noKeyOutput(cfg Config, in hookInput) hookOutput {
+	if cfg.FailMode == "closed" && in.Host != hostAntigravity {
+		return failModeOutput(cfg, in, errNoKey)
+	}
+	logNoKey(in)
+	return passthrough(in)
 }
 
 func logNoKey(in hookInput) {
@@ -769,6 +795,8 @@ func failModeOutput(cfg Config, in hookInput, err error) hookOutput {
 	if cfg.FailMode == "closed" && enforcesFailClosed(in) {
 		msg := "TrustGuard is unreachable and fail_mode is closed; action denied."
 		switch {
+		case errors.Is(err, errNoKey):
+			msg = "TrustGuard has no API key on this machine and fail_mode is closed; action denied."
 		case errors.Is(err, errUnreadable):
 			msg = "TrustGuard could not read what it has to check and fail_mode is closed; action denied."
 		case errors.Is(err, errTooLarge):
@@ -1013,10 +1041,10 @@ func stampToolName(attrs map[string]any, toolName string) {
 }
 
 // stampMCPServer records which MCP server a tool belongs to, when Gemini CLI
-// says so. Built-in tools carry no server. For Antigravity it is the server of
-// the MCP call under attributes.tool: its name in the configuration, and its
-// address as the configuration writes it or the stdio transport. A command
-// line is never sent: its arguments can hold secrets.
+// says so, and its address or the stdio transport under attributes.tool.
+// Built-in tools carry no server. For Antigravity the server's name goes under
+// attributes.tool too. A command line is never sent: its arguments can hold
+// secrets.
 func stampMCPServer(attrs map[string]any, in hookInput) {
 	if in.mcp != nil {
 		tool, _ := attrs["tool"].(map[string]any)
@@ -1036,6 +1064,19 @@ func stampMCPServer(attrs map[string]any, in hookInput) {
 		return
 	}
 	attrs["mcp"] = map[string]any{"server": in.MCPContext.ServerName}
+	field, value := "server_url", placementURL(in.MCPContext.URL)
+	if value == "" {
+		if strings.TrimSpace(in.MCPContext.Command) == "" {
+			return
+		}
+		field, value = "server_transport", "stdio"
+	}
+	tool, _ := attrs["tool"].(map[string]any)
+	if tool == nil {
+		tool = map[string]any{}
+	}
+	tool[field] = value
+	attrs["tool"] = tool
 }
 
 // hookContentFields are the stdin fields that hold what an event is evaluated
@@ -1058,8 +1099,8 @@ func hookAttributes(raw json.RawMessage) map[string]any {
 		delete(m, field)
 	}
 	// Gemini CLI's native MCP context can hold the server's address, or the
-	// command and arguments that start it. TrustGuard reads the connection and
-	// tool names only, so nothing else of it is sent.
+	// command and arguments that start it. Only the names are copied;
+	// stampMCPServer sends the address without its credentials.
 	if ctx, ok := m["mcp_context"].(map[string]any); ok {
 		kept := map[string]any{}
 		for _, key := range []string{"server_name", "tool_name"} {

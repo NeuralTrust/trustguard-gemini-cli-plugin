@@ -1,5 +1,5 @@
 {
-  "//": "Example Gemini CLI system settings for TrustGuard. Deploy with MDM as /etc/gemini-cli/settings.json (Linux), /Library/Application Support/GeminiCli/settings.json (macOS) or C:\\ProgramData\\gemini-cli\\settings.json (Windows). System settings override user and workspace settings, so developers cannot remove these hooks or turn the hooks system off. Install the bootstrap and the binary first; Gemini CLI does not distribute them.",
+  "//": "Example Gemini CLI system settings for TrustGuard. Deploy with MDM as /etc/gemini-cli/settings.json (Linux), /Library/Application Support/GeminiCli/settings.json (macOS) or C:\\ProgramData\\gemini-cli\\settings.json (Windows). System settings override user and workspace settings. Install the bootstrap and the binary first; Gemini CLI does not distribute them.",
   "hooksConfig": {
     "enabled": true
   },

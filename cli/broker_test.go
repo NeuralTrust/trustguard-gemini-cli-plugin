@@ -66,7 +66,7 @@ func brokerRequests(t *testing.T, lines []string) []brokerRequest {
 
 func brokerConfig(endpoint, dataURL, key string) Config {
 	cfg := Config{DataURL: dataURL, APIKey: key, BrokerEndpoint: endpoint}
-	cfg.applyDefaults()
+	cfg.applyDefaults(hostAntigravity)
 	return cfg
 }
 

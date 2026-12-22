@@ -5,10 +5,11 @@
 // Windows, so the one launcher both can run is Node, which Gemini CLI itself
 // needs. This script executes trustguard-gemini-cli from the PATH when present
 // (manual/MDM installs win); otherwise it installs the pinned release for this
-// OS/arch into ~/.trustguard/bin in the background, verifying its SHA-256
-// against the table below, and evaluates from the next event on. Every
-// bootstrap failure fails open (Gemini CLI must never brick) with a warning on
-// stderr: an empty JSON object on stdout and exit code 0 is "allow".
+// OS/arch into ~/.trustguard/bin, verifying its SHA-256 against the table
+// below. Gemini CLI's event waits for it for a few seconds; Antigravity's is
+// evaluated from the next one on. A bootstrap failure follows fail_mode for
+// Gemini CLI (open unless the config says closed) and allows for Antigravity:
+// an empty JSON object on stdout and exit code 0 is "allow".
 //
 // The VERSION and SHA256 table are updated per release.
 'use strict';
@@ -33,6 +34,8 @@ const https = require('node:https');
 const { spawnSync, spawn } = require('node:child_process');
 
 const NAME = 'trustguard-gemini-cli';
+// Leaves the binary most of the 30 s Gemini CLI gives a hook.
+const INSTALL_WAIT_MS = 12_000;
 const EXT = process.platform === 'win32' ? '.exe' : '';
 const BASE_URL =
   process.env.TRUSTGUARD_GEMINI_CLI_DOWNLOAD_BASE ||
@@ -57,6 +60,58 @@ function failOpen(message) {
   process.exit(0);
 }
 
+function readConfig(file) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function managedConfigPath() {
+  let dir = '/etc/trustguard';
+  if (process.platform === 'darwin') dir = '/Library/Application Support/TrustGuard';
+  if (process.platform === 'win32') dir = path.join(process.env.ProgramData || 'C:\\ProgramData', 'TrustGuard');
+  const managed = path.join(dir, 'gemini-cli.json');
+  const override = process.env.TRUSTGUARD_GEMINI_CLI_SYSTEM_CONFIG;
+  return override && !fs.existsSync(managed) ? override : managed;
+}
+
+// failClosed resolves fail_mode as the binary does (loadConfig in
+// cli/config.go), for when there is no binary to ask.
+function failClosed() {
+  const text = (value) => (typeof value === 'string' ? value.trim() : '');
+  const system = readConfig(managedConfigPath());
+  if (text(system.api_key) || text(system.broker)) return system.fail_mode === 'closed';
+  const user = readConfig(
+    process.env.TRUSTGUARD_GEMINI_CLI_CONFIG || path.join(os.homedir(), '.trustguard', 'gemini-cli.json')
+  );
+  return (process.env.TRUSTGUARD_FAIL_MODE || user.fail_mode || system.fail_mode) === 'closed';
+}
+
+// giveUp answers an event the binary could not evaluate.
+function giveUp(message) {
+  if (eventArgs().length > 0 || !failClosed()) failOpen(message);
+  process.stderr.write(`${NAME} bootstrap: ${message} — denying, fail_mode is closed\n`);
+  const reason = `TrustGuard is not ready on this machine and fail_mode is closed; action denied. ${message}`;
+  process.stdout.write(`${JSON.stringify({ decision: 'deny', reason })}\n`);
+  process.exit(0);
+}
+
+// waitForInstall reports whether the binary is in place before the time is up.
+// The installer removes the lock when it ends, also when it fails.
+function waitForInstall(target, lock) {
+  const deadline = Date.now() + INSTALL_WAIT_MS;
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  while (Date.now() < deadline) {
+    if (fs.existsSync(target)) return true;
+    if (!fs.existsSync(lock)) return fs.existsSync(target);
+    Atomics.wait(sleeper, 0, 0, 100);
+  }
+  return fs.existsSync(target);
+}
+
 function readStdin() {
   try {
     return fs.readFileSync(0);
@@ -73,14 +128,15 @@ function runBinary(bin) {
     maxBuffer: 16 * 1024 * 1024,
   });
   if (result.error) {
-    failOpen(`cannot run ${bin}: ${result.error.message}`);
+    giveUp(`cannot run ${bin}: ${result.error.message}`);
   }
+  if (result.status === null) giveUp(`${bin} was stopped by ${result.signal}`);
   if (result.stdout && result.stdout.length > 0) {
     process.stdout.write(result.stdout);
   }
   // The binary answers with JSON on exit 0 and exits 1 on its own errors,
   // which Gemini CLI reads as a non-blocking warning.
-  process.exit(result.status === null ? 1 : result.status);
+  process.exit(result.status);
 }
 
 function onPath(name) {
@@ -181,16 +237,16 @@ function main() {
   if (fs.existsSync(versioned)) runBinary(versioned);
 
   const { osName, arch } = platform();
-  if (!osName) failOpen(`unsupported OS ${process.platform}; install ${NAME} manually`);
-  if (!arch) failOpen(`unsupported arch ${process.arch}; install ${NAME} manually`);
+  if (!osName) giveUp(`unsupported OS ${process.platform}; install ${NAME} manually`);
+  if (!arch) giveUp(`unsupported arch ${process.arch}; install ${NAME} manually`);
   if (!SHA256[`${osName}_${arch}`]) {
-    failOpen(`no pinned checksum for ${osName}/${arch} (release ${VERSION} not published yet?); install ${NAME} manually`);
+    giveUp(`no pinned checksum for ${osName}/${arch} (release ${VERSION} not published yet?); install ${NAME} manually`);
   }
 
   try {
     fs.mkdirSync(BIN_DIR, { recursive: true });
   } catch (err) {
-    failOpen(`cannot create ${BIN_DIR}: ${err.message}`);
+    giveUp(`cannot create ${BIN_DIR}: ${err.message}`);
   }
 
   const lock = path.join(BIN_DIR, `install-gemini-cli-${VERSION}.lock`);
@@ -215,14 +271,19 @@ function main() {
     });
     child.unref();
   }
-  failOpen(`${NAME} ${VERSION} not installed yet; fetching it in the background`);
+  // Only the event that starts a download waits for it with fail_mode open, so
+  // a network that hangs does not hold up every event.
+  if (eventArgs().length === 0 && (locked || failClosed()) && waitForInstall(versioned, lock)) {
+    runBinary(versioned);
+  }
+  giveUp(`${NAME} ${VERSION} is not installed yet; fetching it in the background`);
 }
 
 try {
   const result = main();
   if (result && typeof result.catch === 'function') {
-    result.catch((err) => failOpen(`unexpected error: ${err.message}`));
+    result.catch((err) => giveUp(`unexpected error: ${err.message}`));
   }
 } catch (err) {
-  failOpen(`unexpected error: ${err && err.message ? err.message : String(err)}`);
+  giveUp(`unexpected error: ${err && err.message ? err.message : String(err)}`);
 }
