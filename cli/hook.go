@@ -135,11 +135,15 @@ type verdict struct {
 	transformed   map[string]any
 	// reason is the detector or gate behind a block or transform, empty when unknown.
 	reason string
-	// unreachable marks a deny that comes from fail_mode, not from a rule.
-	unreachable bool
+	// fromFailMode marks a deny that comes from fail_mode, not from a rule.
+	fromFailMode bool
 }
 
-var errPromptUnreadable = errors.New("the prompt is neither in the transcript nor in the hook input")
+// errUnreadable is a failure to read what has to be evaluated, not an outage.
+var (
+	errUnreadable       = errors.New("unreadable hook event")
+	errPromptUnreadable = fmt.Errorf("%w: the prompt is neither in the transcript nor in the hook input", errUnreadable)
+)
 
 func runHook(stdin io.Reader, stdout io.Writer, configFor func(host string) Config, eventHint string) error {
 	in, attrs, err := decodeHookInput(stdin, eventHint)
@@ -168,10 +172,10 @@ func decodeHookInput(stdin io.Reader, eventHint string) (hookInput, map[string]a
 	// anyway so a host that keeps the pipe open cannot hang the hook.
 	var raw json.RawMessage
 	if err := json.NewDecoder(io.LimitReader(stdin, 16<<20)).Decode(&raw); err != nil {
-		return in, nil, fmt.Errorf("decode hook input: %w", err)
+		return in, nil, fmt.Errorf("%w: decode hook input: %w", errUnreadable, err)
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
-		return in, nil, fmt.Errorf("decode hook input: %w", err)
+		return in, nil, fmt.Errorf("%w: decode hook input: %w", errUnreadable, err)
 	}
 	normalizeHookInput(&in, eventHint)
 	return in, hookAttributes(raw), nil
@@ -185,10 +189,6 @@ func decideEvent(cfg Config, in hookInput, hookAttrs map[string]any) hookOutput 
 	if in.HookEventName == "PreInvocation" || in.HookEventName == "PostInvocation" {
 		in.turn = readTranscriptTurn(transcriptPathOf(in))
 	}
-	if in.promptUnreadable() {
-		return failModeOutput(cfg, in, errPromptUnreadable)
-	}
-
 	if in.HookEventName != "PreInvocation" {
 		return evaluateEvent(cfg, in, hookAttrs)
 	}
@@ -198,7 +198,12 @@ func decideEvent(cfg Config, in hookInput, hookAttrs map[string]any) hookOutput 
 	if flagged.TerminationBehavior != "" {
 		return flagged
 	}
-	out := evaluateEvent(cfg, in, hookAttrs)
+	var out hookOutput
+	if in.promptUnreadable() {
+		out = failModeOutput(cfg, in, errPromptUnreadable)
+	} else {
+		out = evaluateEvent(cfg, in, hookAttrs)
+	}
 	out.InjectSteps = append(flagged.InjectSteps, out.InjectSteps...)
 	return out
 }
@@ -324,7 +329,7 @@ func buildEvaluateRequest(cfg Config, in hookInput, hookAttrs map[string]any) (E
 			return base, true
 		}
 		if in.toolOutput {
-			text := in.uncheckedToolOutput()
+			text := in.uncheckedToolOutput(cfg.eventEnabled("PostToolUse"))
 			if text == "" {
 				return base, false
 			}
@@ -382,22 +387,34 @@ func (in hookInput) firstCall() bool {
 
 // uncheckedToolOutput is what the model is about to read from tools and
 // PostToolUse could not replace. Versions that send Result there still ignore
-// a replacement when the tool failed, so its error is left.
-func (in hookInput) uncheckedToolOutput() string {
+// a replacement when the tool failed, so its error is left. With PostToolUse
+// turned off, nothing has checked any of them.
+func (in hookInput) uncheckedToolOutput(postToolUse bool) string {
 	outputs := in.turn.toolOutputs
-	if in.RootConversationID != "" {
+	if postToolUse && in.RootConversationID != "" {
 		outputs = in.turn.toolErrors
 	}
 	return strings.TrimSpace(strings.Join(outputs, "\n\n"))
 }
 
 // promptUnreadable reports a turn's first model call whose prompt the hook
-// cannot see. Later calls of the turn carry no new prompt.
+// cannot see. Later calls of the turn carry no new prompt. Antigravity repeats
+// lastUserInput when a background task or a timer starts the turn, so an empty
+// one is not a turn without a prompt.
 func (in hookInput) promptUnreadable() bool {
-	if in.HookEventName != "PreInvocation" || (in.turn.ok && !in.turn.promptPending) {
+	if in.isSubagent() || in.pendingPrompt() != "" {
 		return false
 	}
-	return in.firstCall() && in.pendingPrompt() == ""
+	if in.InvocationNum == nil {
+		return !in.turn.ok || in.turn.promptPending
+	}
+	return in.firstCall()
+}
+
+// isSubagent reports a conversation another agent started. It has no user
+// prompt: its task was evaluated as the arguments of the parent's tool call.
+func (in hookInput) isSubagent() bool {
+	return in.RootConversationID != "" && in.ConversationID != in.RootConversationID
 }
 
 func sourceApplication(in hookInput) string {
@@ -694,7 +711,10 @@ func failModeOutput(cfg Config, in hookInput, err error) hookOutput {
 	logf("evaluate failed (%s): %v", in.HookEventName, err)
 	if cfg.FailMode == "closed" && enforcesFailClosed(in) {
 		msg := "TrustGuard is unreachable and fail_mode is closed; action denied."
-		return toHookOutput(cfg, in, verdict{permission: permissionDeny, userMessage: msg, unreachable: true})
+		if errors.Is(err, errUnreadable) {
+			msg = "TrustGuard could not read what it has to check and fail_mode is closed; action denied."
+		}
+		return toHookOutput(cfg, in, verdict{permission: permissionDeny, userMessage: msg, fromFailMode: true})
 	}
 	return passthrough(in)
 }
@@ -805,13 +825,10 @@ func toHookOutput(cfg Config, in hookInput, v verdict) hookOutput {
 		}
 		if cfg.promptEnforcement() == promptEnforcementBlock {
 			msg := firstNonEmpty(v.userMessage, blockedMessage)
-			if !v.unreachable {
+			if !v.fromFailMode {
 				msg = turnBlockedMessage(in, v)
 			}
-			return hookOutput{
-				InjectSteps:         []injectStep{{ErrorMessage: &injectedErrorMsg{UserMessage: msg}}},
-				TerminationBehavior: "terminate",
-			}
+			return endTurn(msg)
 		}
 		msg := "TrustGuard blocked this request"
 		if v.reason != "" {
@@ -823,7 +840,11 @@ func toHookOutput(cfg Config, in hookInput, v verdict) hookOutput {
 
 	case "PostInvocation":
 		if v.permission == permissionDeny && cfg.endsBlockedReply() {
-			return hookOutput{TerminationBehavior: "terminate", Reason: firstNonEmpty(v.userMessage, blockedMessage)}
+			msg := "TrustGuard blocked this reply"
+			if v.reason != "" {
+				msg += ": " + v.reason
+			}
+			return endTurn(msg + ".")
 		}
 		return hookOutput{}
 
@@ -840,6 +861,15 @@ func toHookOutput(cfg Config, in hookInput, v verdict) hookOutput {
 
 	default:
 		return hookOutput{}
+	}
+}
+
+// endTurn stops an Antigravity turn and tells the developer why. The invocation
+// events take no other field: agy discards an answer that carries a reason.
+func endTurn(msg string) hookOutput {
+	return hookOutput{
+		InjectSteps:         []injectStep{{ErrorMessage: &injectedErrorMsg{UserMessage: msg}}},
+		TerminationBehavior: "terminate",
 	}
 }
 

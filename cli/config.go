@@ -2,9 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -74,45 +72,67 @@ const (
 	promptEnforcementInjectTerminate = "inject_terminate"
 )
 
-// configFileFor is dir's config file for host: Antigravity has its own, so it
-// can carry its own collector key, and shares gemini-cli.json without one.
-func configFileFor(dir, host string) string {
+// configFiles are dir's config files for host, the later ones winning.
+// Antigravity's own file can carry its own collector key and only what differs
+// from gemini-cli.json.
+func configFiles(dir, host string) []string {
+	files := []string{filepath.Join(dir, "gemini-cli.json")}
 	if host == hostAntigravity {
-		own := filepath.Join(dir, "antigravity.json")
-		if _, err := os.Stat(own); !errors.Is(err, fs.ErrNotExist) {
-			return own
-		}
+		files = append(files, filepath.Join(dir, "antigravity.json"))
 	}
-	return filepath.Join(dir, "gemini-cli.json")
+	return files
 }
 
-func defaultConfigPath(host string) string {
+// readConfigFiles layers the files of one folder. A key belongs to the data
+// plane it was written with: a file that names another data_url does not
+// inherit the key.
+func readConfigFiles(paths []string) Config {
+	var cfg Config
+	managed := false
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var file Config
+		_ = json.Unmarshal(raw, &file)
+		managed = managed || strings.TrimSpace(file.APIKey) != "" || strings.TrimSpace(file.Broker) != ""
+		if file.DataURL != "" && file.DataURL != cfg.DataURL {
+			cfg.APIKey = ""
+		}
+		applyOverlay(&cfg, file)
+	}
+	cfg.managed = managed
+	return cfg
+}
+
+func userConfigPaths(host string) []string {
 	if p := os.Getenv("TRUSTGUARD_GEMINI_CLI_CONFIG"); p != "" {
-		return p
+		return []string{p}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return ""
+		return nil
 	}
-	return configFileFor(filepath.Join(home, ".trustguard"), host)
+	return configFiles(filepath.Join(home, ".trustguard"), host)
 }
 
-// systemConfigPath is the managed (MDM-deployed) config location.
-func systemConfigPath(host string) string {
+// systemConfigPaths is the managed (MDM-deployed) config location.
+func systemConfigPaths(host string) []string {
 	if p := os.Getenv("TRUSTGUARD_GEMINI_CLI_SYSTEM_CONFIG"); p != "" {
-		return p
+		return []string{p}
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		return configFileFor("/Library/Application Support/TrustGuard", host)
+		return configFiles("/Library/Application Support/TrustGuard", host)
 	case "windows":
 		programData := os.Getenv("ProgramData")
 		if programData == "" {
 			programData = `C:\ProgramData`
 		}
-		return configFileFor(filepath.Join(programData, "TrustGuard"), host)
+		return configFiles(filepath.Join(programData, "TrustGuard"), host)
 	default:
-		return configFileFor("/etc/trustguard", host)
+		return configFiles("/etc/trustguard", host)
 	}
 }
 
@@ -126,22 +146,9 @@ func systemConfigPath(host string) string {
 //     open: the rest decide how a rule is applied.
 //   - Local / BYO: no managed key. User file then env win, as before.
 func loadConfig(host string) Config {
-	cfg := Config{}
-	if raw, err := os.ReadFile(systemConfigPath(host)); err == nil {
-		_ = json.Unmarshal(raw, &cfg)
-		if strings.TrimSpace(cfg.APIKey) != "" || strings.TrimSpace(cfg.Broker) != "" {
-			cfg.managed = true
-		}
-	}
-
-	overlay := Config{}
-	if path := defaultConfigPath(host); path != "" {
-		if raw, err := os.ReadFile(path); err == nil {
-			_ = json.Unmarshal(raw, &overlay)
-		}
-	}
+	cfg := readConfigFiles(systemConfigPaths(host))
 	managed := cfg
-	applyOverlay(&cfg, overlay)
+	applyOverlay(&cfg, readConfigFiles(userConfigPaths(host)))
 	applyEnv(&cfg)
 	if cfg.managed && host == hostAntigravity {
 		managed.ReportNotice, managed.ConsumerID = cfg.ReportNotice, cfg.ConsumerID

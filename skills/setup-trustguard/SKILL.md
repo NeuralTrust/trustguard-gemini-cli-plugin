@@ -18,8 +18,8 @@ Look for the managed config file:
 - Linux: `/etc/trustguard/gemini-cli.json`
 - Windows: `%ProgramData%\TrustGuard\gemini-cli.json`
 
-Antigravity reads `antigravity.json` in the same folder first, with the key of its
-own integration.
+Antigravity also reads `antigravity.json` in the same folder, over `gemini-cli.json`:
+it needs only what differs, such as the key of its own integration.
 
 If it exists and contains an `api_key`, setup is already done by IT. Tell the
 user their org firewall is managed — they cannot (and should not) override

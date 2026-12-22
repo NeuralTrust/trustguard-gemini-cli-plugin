@@ -111,12 +111,15 @@ lets it act on. This needs CLI 1.5.22 or App 2.38 (1.5.30 recommended):
   commands that finish in the background. Antigravity does not replace the error of a tool that failed, such as an MCP
   error, so when a rule blocks or masks it the turn stops before the model
   reads it.
-- **Reply** (`PostInvocation`): a blocked reply ends the turn. The developer has
-  already seen it.
+- **Reply** (`PostInvocation`): a blocked reply ends the turn and the developer is
+  told why. They have already seen it.
+- **Subagents**: a subagent has no user prompt. Its task is checked as the
+  arguments of the tool call that starts it (`PreToolUse`).
 
 The prompt and the reply come from `transcriptPath`; without it the prompt comes
 from `lastUserInput`. Older versions send no tool result: the hook reads every
 output from the transcript on the next `PreInvocation` and stops the turn there.
+The hook does the same when `events` turns `PostToolUse` off.
 
 `prompt_enforcement` weakens this on purpose: `inject` only tells the model the
 request was blocked, `inject_terminate` also ends the turn on a blocked reply,
@@ -134,7 +137,7 @@ DLP `transform` asks (`force_ask`) on the original command, also with
 | `PreToolUse` (other tools) | `mcp` tools/call | input | same |
 | `PostToolUse` | `mcp` result (the tool's output or error) | output | `overwriteResult` when the result is blocked or masked |
 | `PreInvocation` | `llm` user prompt, or `mcp` result with a failed tool's error | input / output | `errorMessage` and `terminationBehavior: terminate` when either is blocked |
-| `PostInvocation` | `llm` | output | `terminationBehavior: terminate` when the reply is blocked |
+| `PostInvocation` | `llm` | output | `errorMessage` and `terminationBehavior: terminate` when the reply is blocked |
 | `Stop` | `llm` | output | `{}` |
 
 `source.application` is `antigravity-plugin` and the raw payload is
@@ -161,14 +164,19 @@ make build
 cp bin/trustguard-gemini-cli ~/.trustguard/bin/trustguard-gemini-cli
 ```
 
-Fail-open is the default. Fail-closed stops the prompt, denies the tool call and
-withholds the tool result when TrustGuard is unreachable; `PostInvocation` and
-`Stop` still go through.
+Fail-open is the default. When TrustGuard is unreachable, fail-closed stops the
+prompt, denies the tool call and withholds the tool result; `PostInvocation` and
+`Stop` still go through. It also stops a prompt the hook cannot read. It stops
+prompts only with `prompt_enforcement: block`: `inject` only tells the model, and
+`off` lets the prompt through.
 
-Antigravity reads `antigravity.json`, next to `gemini-cli.json` in the managed
-and user folders, so each product can use the key of its own integration.
-Without that file it uses `gemini-cli.json`. In managed mode a developer can
-change only `report_notice` and `consumer_id` for Antigravity.
+Antigravity reads `gemini-cli.json` and then `antigravity.json` from the same
+folder, managed or user, so `antigravity.json` needs only what differs, such as
+the key of its own integration. When it sets another `data_url`, it needs its own
+`api_key` too: the key in `gemini-cli.json` is not sent to a different address, and
+without a key nothing is evaluated.
+In managed mode a developer can change only `report_notice` and `consumer_id` for
+Antigravity.
 
 `attributes.user.email` is the signed-in Google account from
 `~/.gemini/google_accounts.json` (`GEMINI_CLI_HOME` honoured). `consumer_id` is

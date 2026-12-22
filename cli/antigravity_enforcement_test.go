@@ -310,3 +310,129 @@ func TestAntigravityChecksAPromptMissingFromTheTranscript(t *testing.T) {
 		})
 	}
 }
+
+func TestAntigravityFileLayersOverTheSharedOne(t *testing.T) {
+	const shared = `{"api_key":"tgk_shared","data_url":"https://shared.example","fail_mode":"closed"}`
+	for name, tc := range map[string]struct {
+		own, key, dataURL, failMode string
+	}{
+		"other settings":       {`{"consumer_id":"me"}`, "tgk_shared", "https://shared.example", "closed"},
+		"own key":              {`{"api_key":"tgk_own"}`, "tgk_own", "https://shared.example", "closed"},
+		"own key and data_url": {`{"api_key":"tgk_own","data_url":"https://own.example","fail_mode":"open"}`, "tgk_own", "https://own.example", "open"},
+		"another data_url":     {`{"data_url":"https://own.example"}`, "", "https://own.example", "closed"},
+		"the same data_url":    {`{"data_url":"https://shared.example"}`, "tgk_shared", "https://shared.example", "closed"},
+		"not JSON":             {`{`, "tgk_shared", "https://shared.example", "closed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, _ := isolateConfig(t)
+			writeConfig(t, filepath.Join(home, ".trustguard", "gemini-cli.json"), shared)
+			writeConfig(t, filepath.Join(home, ".trustguard", "antigravity.json"), tc.own)
+			cfg := loadConfig(hostAntigravity)
+			if cfg.APIKey != tc.key || cfg.DataURL != tc.dataURL || cfg.FailMode != tc.failMode {
+				t.Fatalf("got key %q, data_url %q, fail_mode %q", cfg.APIKey, cfg.DataURL, cfg.FailMode)
+			}
+			if cfg := loadConfig(hostGeminiCLI); cfg.APIKey != "tgk_shared" || cfg.ConsumerID != "" {
+				t.Fatalf("Gemini CLI must not read antigravity.json, got %+v", cfg)
+			}
+		})
+	}
+}
+
+func TestManagedAntigravityFileKeepsManagedMode(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, filepath.Join(dir, "gemini-cli.json"), `{"api_key":"tgk_org","data_url":"https://org.example"}`)
+	for own, wantKey := range map[string]string{
+		`{"transform_action":"deny"}`:           "tgk_org",
+		`{"api_key":"tgk_org_ag"}`:              "tgk_org_ag",
+		`{"data_url":"https://other.org.test"}`: "",
+	} {
+		writeConfig(t, filepath.Join(dir, "antigravity.json"), own)
+		cfg := readConfigFiles(configFiles(dir, hostAntigravity))
+		if !cfg.managed || cfg.APIKey != wantKey {
+			t.Fatalf("%s: managed = %v, key = %q", own, cfg.managed, cfg.APIKey)
+		}
+	}
+}
+
+func TestAntigravityChecksToolOutputWithPostToolUseOff(t *testing.T) {
+	srv, captured := stubGuard(t, blockResponse("prompt_injection", "x"))
+	cfg := testConfig(srv.URL)
+	cfg.Events = map[string]bool{"PostToolUse": false}
+	out := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{
+		"conversationId": "c", "rootConversationId": "c", "invocationNum": 1, "transcriptPath": writeTranscript(t, toolCallStep+doneStep),
+	})
+	if got := evaluatedText(t, captured); got != "fine" || out.TerminationBehavior != "terminate" {
+		t.Fatalf("evaluated %q, answered %+v", got, out)
+	}
+}
+
+// Antigravity discards the whole answer on a field the event does not document.
+func TestAntigravityBlockedReplyEndsTheTurn(t *testing.T) {
+	srv, _ := stubGuard(t, blockResponse("secret", "dlp"))
+	raw := invokeHookEventRaw(t, testConfig(srv.URL), "PostInvocation", map[string]any{
+		"conversationId": "c", "transcriptPath": writeTranscript(t, `{"type":"PLANNER_RESPONSE","content":"the reply"}`+"\n"),
+	})
+	want := `{"injectSteps":[{"errorMessage":{"userMessage":"TrustGuard blocked this reply: secret (dlp)."}}],"terminationBehavior":"terminate"}`
+	if got := string(bytes.TrimSpace(raw)); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestAntigravityPromptTheHookCannotSee(t *testing.T) {
+	answered := toolCallStep + `{"type":"PLANNER_RESPONSE","content":"done"}` + "\n"
+	for name, tc := range map[string]struct {
+		root, last string
+		num        int
+		transcript string
+		stopped    bool
+	}{
+		"first call of a turn":              {"c", "", 0, answered, true},
+		"later call of a turn":              {"c", "", 1, answered, false},
+		"woken by a background task":        {"c", "go", 0, answered, false},
+		"subagent before it has transcript": {"parent", "", 0, "", false},
+		"subagent woken by a message":       {"parent", "", 0, answered, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := stubGuard(t, EvaluateResponse{Status: "allow"})
+			cfg := testConfig(srv.URL)
+			cfg.FailMode = "closed"
+			out := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{
+				"conversationId": "c", "rootConversationId": tc.root, "invocationNum": tc.num, "lastUserInput": tc.last,
+				"transcriptPath": writeTranscript(t, tc.transcript),
+			})
+			if got := out.TerminationBehavior == "terminate"; got != tc.stopped {
+				t.Fatalf("stopped = %v, want %v: %+v", got, tc.stopped, out)
+			}
+		})
+	}
+}
+
+func TestAntigravityFailClosedSaysWhatFailed(t *testing.T) {
+	cfg := Config{FailMode: "closed", APIKey: "tgk_x", Broker: "off", DataURL: "http://127.0.0.1:9", TimeoutMS: 1000, MaxContentBytes: 1024}
+	for name, tc := range map[string]struct{ event, input, want string }{
+		"not JSON":          {"PreToolUse", `not json`, "could not read"},
+		"unreadable prompt": {"PreInvocation", `{"conversationId":"c","invocationNum":0}`, "could not read"},
+		"outage":            {"PreInvocation", `{"conversationId":"c","invocationNum":0,"lastUserInput":"hi"}`, "is unreachable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			if err := runHook(strings.NewReader(tc.input), &out, func(string) Config { return cfg }, tc.event); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), "TrustGuard "+tc.want) {
+				t.Fatalf("got %s", out.String())
+			}
+		})
+	}
+}
+
+func TestAntigravityChecksToolOutputBeforeAnUnreadablePrompt(t *testing.T) {
+	srv, captured := stubGuard(t, blockResponse("prompt_injection", "x"))
+	out := invokeHookEvent(t, testConfig(srv.URL), "PreInvocation", map[string]any{
+		"conversationId": "c", "rootConversationId": "c", "invocationNum": 0, "lastUserInput": "",
+		"transcriptPath": writeTranscript(t, toolCallStep+failedStep),
+	})
+	if got := evaluatedText(t, captured); got != "tool failed" || out.TerminationBehavior != "terminate" {
+		t.Fatalf("evaluated %q, answered %+v", got, out)
+	}
+}
