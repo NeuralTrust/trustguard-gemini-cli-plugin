@@ -32,7 +32,8 @@ type Config struct {
 	ReportNotice *bool `json:"report_notice"`
 	// TimeoutMS bounds each /v1/evaluate call.
 	TimeoutMS int `json:"timeout_ms"`
-	// MaxContentBytes truncates tool content sent to the guard.
+	// MaxContentBytes is the most tool output sent to the guard in one request.
+	// Antigravity's larger outputs go in chunks, Gemini CLI's are truncated.
 	MaxContentBytes int `json:"max_content_bytes"`
 	// ConsumerID is set only by MDM / TRUSTGUARD_CONSUMER_ID. When empty the
 	// evaluate request omits consumer_id; the account email still travels in
@@ -57,6 +58,8 @@ type Config struct {
 	// broker setting. Locked fields then refuse user-file and env overrides so
 	// a developer cannot disable or redirect the org firewall.
 	managed bool
+	// budget is the time a hook run has for all its evaluations.
+	budget time.Duration
 }
 
 const (
@@ -65,6 +68,10 @@ const (
 	defaultTransformAction = "ask"
 	defaultTimeoutMS       = 5000
 	defaultMaxContentBytes = 256 * 1024
+	// defaultBudget leaves the hook 5 s of Antigravity's 30 to start and answer.
+	defaultBudget = 25 * time.Second
+	// promptReserve is the part of the budget tool output leaves for the prompt.
+	promptReserve = 5
 
 	promptEnforcementBlock           = "block"
 	promptEnforcementOff             = "off"
@@ -249,6 +256,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.MaxContentBytes <= 0 {
 		c.MaxContentBytes = defaultMaxContentBytes
+	}
+	if c.budget <= 0 {
+		c.budget = defaultBudget
 	}
 	switch c.PromptEnforcement {
 	case promptEnforcementOff, promptEnforcementInject, promptEnforcementInjectTerminate:

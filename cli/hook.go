@@ -8,8 +8,11 @@ import (
 	"io"
 	"os"
 	"strings"
-	"unicode/utf8"
+	"time"
 )
+
+// maxHookInputBytes is the largest hook event the hook reads.
+const maxHookInputBytes = 16 << 20
 
 // hookInput is the stdin payload Gemini CLI sends to every hook. Fields are a
 // superset across events; unknown fields are ignored on purpose so newer
@@ -146,6 +149,7 @@ var (
 )
 
 func runHook(stdin io.Reader, stdout io.Writer, configFor func(host string) Config, eventHint string) error {
+	start := time.Now()
 	in, attrs, err := decodeHookInput(stdin, eventHint)
 	if err != nil {
 		// Antigravity lets the action through when a hook exits with an error,
@@ -154,9 +158,21 @@ func runHook(stdin io.Reader, stdout io.Writer, configFor func(host string) Conf
 			return err
 		}
 		in = hookInput{HookEventName: eventHint, Host: hostAntigravity}
+		if eventHint == "PostToolUse" {
+			// A version that cannot replace a result ignores the answer.
+			in.Result = new(string)
+		}
 		return writeHookOutput(stdout, failModeOutput(configFor(in.Host), in, err))
 	}
-	return writeHookOutput(stdout, decideEvent(configFor(in.Host), in, attrs))
+	cfg := configFor(in.Host)
+	ctx := context.Background()
+	if in.Host == hostAntigravity {
+		// Antigravity goes on without an answer when a hook runs out of time.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, start.Add(cfg.budget))
+		defer cancel()
+	}
+	return writeHookOutput(stdout, decideEvent(ctx, cfg, in, attrs))
 }
 
 func writeHookOutput(stdout io.Writer, out hookOutput) error {
@@ -171,7 +187,11 @@ func decodeHookInput(stdin io.Reader, eventHint string) (hookInput, map[string]a
 	// Gemini CLI writes the event and closes stdin, but decode incrementally
 	// anyway so a host that keeps the pipe open cannot hang the hook.
 	var raw json.RawMessage
-	if err := json.NewDecoder(io.LimitReader(stdin, 16<<20)).Decode(&raw); err != nil {
+	limited := &io.LimitedReader{R: stdin, N: maxHookInputBytes}
+	if err := json.NewDecoder(limited).Decode(&raw); err != nil {
+		if limited.N <= 0 {
+			return in, nil, fmt.Errorf("%w: a hook event over %d bytes", errTooLarge, maxHookInputBytes)
+		}
 		return in, nil, fmt.Errorf("%w: decode hook input: %w", errUnreadable, err)
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
@@ -181,7 +201,7 @@ func decodeHookInput(stdin io.Reader, eventHint string) (hookInput, map[string]a
 	return in, hookAttributes(raw), nil
 }
 
-func decideEvent(cfg Config, in hookInput, hookAttrs map[string]any) hookOutput {
+func decideEvent(ctx context.Context, cfg Config, in hookInput, hookAttrs map[string]any) hookOutput {
 	if !cfg.eventEnabled(in.HookEventName) {
 		return passthrough(in)
 	}
@@ -190,11 +210,11 @@ func decideEvent(cfg Config, in hookInput, hookAttrs map[string]any) hookOutput 
 		in.turn = readTranscriptTurn(transcriptPathOf(in))
 	}
 	if in.HookEventName != "PreInvocation" {
-		return evaluateEvent(cfg, in, hookAttrs)
+		return evaluateEvent(ctx, cfg, in, hookAttrs)
 	}
 	reading := in
 	reading.toolOutput = true
-	flagged := evaluateEvent(cfg, reading, hookAttrs)
+	flagged := evaluateReading(ctx, cfg, reading, hookAttrs)
 	if flagged.TerminationBehavior != "" {
 		return flagged
 	}
@@ -202,29 +222,95 @@ func decideEvent(cfg Config, in hookInput, hookAttrs map[string]any) hookOutput 
 	if in.promptUnreadable() {
 		out = failModeOutput(cfg, in, errPromptUnreadable)
 	} else {
-		out = evaluateEvent(cfg, in, hookAttrs)
+		out = evaluateEvent(ctx, cfg, in, hookAttrs)
 	}
 	out.InjectSteps = append(flagged.InjectSteps, out.InjectSteps...)
 	return out
 }
 
-func evaluateEvent(cfg Config, in hookInput, hookAttrs map[string]any) hookOutput {
+// evaluateReading evaluates the tool output the model is about to read, in the
+// time the prompt does not need.
+func evaluateReading(ctx context.Context, cfg Config, in hookInput, hookAttrs map[string]any) hookOutput {
+	if in.turn.cut {
+		out := failModeOutput(cfg, in, fmt.Errorf("%w: the tool output is over the last %d bytes of the transcript", errTooLarge, transcriptTailBytes))
+		if len(out.InjectSteps) > 0 {
+			return out
+		}
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-cfg.budget/promptReserve))
+		defer cancel()
+	}
+	return evaluateEvent(ctx, cfg, in, hookAttrs)
+}
+
+func evaluateEvent(ctx context.Context, cfg Config, in hookInput, hookAttrs map[string]any) hookOutput {
 	req, ok := buildEvaluateRequest(cfg, in, hookAttrs)
 	if !ok {
 		return passthrough(in)
 	}
+	if text := chunkedOutput(cfg, in); text != "" {
+		return evaluateChunks(ctx, cfg, in, req, text)
+	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.timeout())
-	defer cancel()
 	res, err := newGuardClient(cfg, brokerHook(in)).Evaluate(ctx, req)
 	if errors.Is(err, errNoKey) {
-		logf("TRUSTGUARD_API_KEY missing and no TrustSensor broker; allowing %s without evaluation", in.HookEventName)
+		logNoKey(in)
 		return passthrough(in)
 	}
 	if err != nil {
 		return failModeOutput(cfg, in, err)
 	}
 	return toHookOutput(cfg, in, applyVerdict(cfg, res))
+}
+
+func logNoKey(in hookInput) {
+	logf("TRUSTGUARD_API_KEY missing and no TrustSensor broker; allowing %s without evaluation", in.HookEventName)
+}
+
+// chunkedOutput is the Antigravity tool output that does not fit in one
+// request, empty when it does.
+func chunkedOutput(cfg Config, in hookInput) string {
+	text := ""
+	switch {
+	case in.HookEventName == "PostToolUse":
+		text = strings.Join(toolOutputBlocks(in), "\n\n")
+	case in.toolOutput:
+		text = in.uncheckedToolOutput(cfg.eventEnabled("PostToolUse"))
+	}
+	if len(text) <= cfg.MaxContentBytes {
+		return ""
+	}
+	return text
+}
+
+// toolOutputBlocks is what a finished tool call returned: its result or error,
+// or else, for a version that sends neither, what it was called with.
+func toolOutputBlocks(in hookInput) []string {
+	blocks := toolResponseBlocks(in.ToolResponse)
+	if in.Result != nil {
+		blocks = nonBlank([]string{*in.Result})
+	}
+	if len(blocks) == 0 {
+		blocks = nonBlank([]string{strings.TrimSpace(in.Error)})
+	}
+	if len(blocks) == 0 && in.Result == nil && in.HookEventName == "PostToolUse" {
+		blocks = nonBlank([]string{strings.TrimSpace(string(in.ToolInput))})
+		if len(blocks) == 0 {
+			blocks = nonBlank([]string{strings.TrimSpace(in.ToolName)})
+		}
+	}
+	return blocks
+}
+
+// toolResultPayload is an MCP result with one text block per text.
+func toolResultPayload(texts []string) map[string]any {
+	return map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"result":  map[string]any{"content": textBlocks(texts)},
+	}
 }
 
 // buildEvaluateRequest maps one Gemini CLI event onto the /v1/evaluate contract.
@@ -277,35 +363,13 @@ func buildEvaluateRequest(cfg Config, in hookInput, hookAttrs map[string]any) (E
 		return base, true
 
 	case "AfterTool", "PostToolUse":
-		blocks := toolResponseBlocks(in.ToolResponse)
-		if in.Result != nil {
-			blocks = nonBlank([]string{*in.Result})
-		}
+		blocks := clipBlocks(toolOutputBlocks(in), cfg.MaxContentBytes)
 		if len(blocks) == 0 {
-			if msg := strings.TrimSpace(in.Error); msg != "" {
-				blocks = []string{msg}
-			}
-		}
-		if len(blocks) == 0 && in.Result != nil {
-			return base, false
-		}
-		if len(blocks) == 0 && in.HookEventName == "PostToolUse" {
-			blocks = nonBlank([]string{strings.TrimSpace(string(in.ToolInput))})
-		}
-		if len(blocks) == 0 && in.HookEventName == "PostToolUse" {
-			blocks = nonBlank([]string{strings.TrimSpace(in.ToolName)})
-		}
-		content := textBlocks(clipBlocks(blocks, cfg.MaxContentBytes))
-		if len(content) == 0 {
 			return base, false
 		}
 		base.Direction = "output"
 		base.Protocol = "mcp"
-		base.Payload = map[string]any{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"result":  map[string]any{"content": content},
-		}
+		base.Payload = toolResultPayload(blocks)
 		stampToolName(base.Attributes, mcpCallName(in))
 		stampMCPServer(base.Attributes, in)
 		return base, true
@@ -335,13 +399,7 @@ func buildEvaluateRequest(cfg Config, in hookInput, hookAttrs map[string]any) (E
 			}
 			base.Direction = "output"
 			base.Protocol = "mcp"
-			base.Payload = map[string]any{
-				"jsonrpc": "2.0",
-				"id":      1,
-				"result": map[string]any{
-					"content": []any{map[string]any{"type": "text", "text": clip(text, cfg.MaxContentBytes)}},
-				},
-			}
+			base.Payload = toolResultPayload([]string{text})
 			return base, true
 		}
 		content := in.pendingPrompt()
@@ -711,8 +769,11 @@ func failModeOutput(cfg Config, in hookInput, err error) hookOutput {
 	logf("evaluate failed (%s): %v", in.HookEventName, err)
 	if cfg.FailMode == "closed" && enforcesFailClosed(in) {
 		msg := "TrustGuard is unreachable and fail_mode is closed; action denied."
-		if errors.Is(err, errUnreadable) {
+		switch {
+		case errors.Is(err, errUnreadable):
 			msg = "TrustGuard could not read what it has to check and fail_mode is closed; action denied."
+		case errors.Is(err, errTooLarge):
+			msg = "This is larger than TrustGuard can check and fail_mode is closed; action denied."
 		}
 		return toHookOutput(cfg, in, verdict{permission: permissionDeny, userMessage: msg, fromFailMode: true})
 	}
@@ -797,7 +858,7 @@ func toHookOutput(cfg Config, in hookInput, v verdict) hookOutput {
 		return out
 
 	case "PostToolUse":
-		return replaceToolResult(cfg, in, v)
+		return replaceToolResult(in, v)
 
 	case "Stop":
 		return hookOutput{}
@@ -896,19 +957,16 @@ func turnBlockedMessage(in hookInput, v verdict) string {
 
 // replaceToolResult withholds a blocked tool result, or swaps it for the masked
 // text. A masked result the hook cannot read is withheld, never shown as it was.
-func replaceToolResult(cfg Config, in hookInput, v verdict) hookOutput {
+func replaceToolResult(in hookInput, v verdict) hookOutput {
 	if in.Result == nil || !(v.permission == permissionDeny || v.fromTransform) {
 		return hookOutput{}
 	}
 	if v.fromTransform && v.permission != permissionDeny {
 		if masked, ok := maskedToolResult(v.transformed); ok {
-			if len(*in.Result) > cfg.MaxContentBytes {
-				masked += "\n[TrustGuard cut the rest of this output: it is over the size it checks]"
-			}
 			return hookOutput{OverwriteResult: &masked}
 		}
 	}
-	notice := "[" + firstNonEmpty(v.userMessage, blockedMessage) + ". TrustGuard withheld this tool result; do not try to get it another way.]"
+	notice := "[" + strings.TrimSuffix(firstNonEmpty(v.userMessage, blockedMessage), ".") + ". TrustGuard withheld this tool result; do not try to get it another way.]"
 	return hookOutput{OverwriteResult: &notice}
 }
 
@@ -1047,11 +1105,7 @@ func clip(s string, n int) string {
 	if n <= 0 {
 		return ""
 	}
-	// Back up to a rune boundary so the cut never leaves a partial character.
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
+	return s[:runeStart(s, n)]
 }
 
 func logf(format string, args ...any) {

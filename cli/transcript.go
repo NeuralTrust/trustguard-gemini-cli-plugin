@@ -29,6 +29,9 @@ type transcriptTurn struct {
 	toolOutputs []string
 	// toolErrors are the toolOutputs of the calls that failed.
 	toolErrors []string
+	// cut is set when the part of the file that was read starts after the
+	// latest PLANNER_RESPONSE, so tool output before it is missing.
+	cut bool
 }
 
 func transcriptPathOf(in hookInput) string {
@@ -39,19 +42,20 @@ func transcriptPathOf(in hookInput) string {
 }
 
 // readTranscriptSteps decodes the steps in at most the last 8 MiB of path,
-// skipping lines that are not JSON objects. A missing file yields nil.
-func readTranscriptSteps(path string) []map[string]any {
+// skipping lines that are not JSON objects. A missing file yields nil. partial
+// reports a longer file.
+func readTranscriptSteps(path string) (steps []map[string]any, partial bool) {
 	if strings.TrimSpace(path) == "" {
-		return nil
+		return nil, false
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	size := info.Size()
 	start := int64(0)
@@ -59,12 +63,12 @@ func readTranscriptSteps(path string) []map[string]any {
 		start = size - transcriptTailBytes
 	}
 	if _, err := f.Seek(start, 0); err != nil {
-		return nil
+		return nil, false
 	}
 	buf := make([]byte, size-start)
 	n, _ := io.ReadFull(f, buf)
 	if n == 0 {
-		return nil
+		return nil, false
 	}
 	buf = buf[:n]
 	if start > 0 {
@@ -73,7 +77,6 @@ func readTranscriptSteps(path string) []map[string]any {
 		}
 	}
 
-	var steps []map[string]any
 	for _, line := range bytes.Split(buf, []byte("\n")) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
@@ -85,7 +88,7 @@ func readTranscriptSteps(path string) []map[string]any {
 		}
 		steps = append(steps, obj)
 	}
-	return steps
+	return steps, start > 0
 }
 
 // readTranscriptTurn returns the latest user turn. reply is the text of the
@@ -96,7 +99,9 @@ func readTranscriptSteps(path string) []map[string]any {
 // output is first readable on the next PreInvocation.
 func readTranscriptTurn(path string) transcriptTurn {
 	var turn transcriptTurn
-	for _, obj := range readTranscriptSteps(path) {
+	steps, partial := readTranscriptSteps(path)
+	answered := false
+	for _, obj := range steps {
 		switch stepKind(obj) {
 		case "USER_INPUT":
 			turn.ok = true
@@ -110,6 +115,7 @@ func readTranscriptTurn(path string) transcriptTurn {
 			turn.replyReady = false
 		case "PLANNER_RESPONSE":
 			turn.ok = true
+			answered = true
 			turn.reply = stepBody(obj)
 			turn.promptPending = false
 			turn.replyReady = turn.reply != ""
@@ -123,6 +129,7 @@ func readTranscriptTurn(path string) transcriptTurn {
 			}
 		}
 	}
+	turn.cut = partial && !answered
 	return turn
 }
 

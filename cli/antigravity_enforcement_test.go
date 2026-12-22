@@ -151,18 +151,6 @@ func TestAntigravityToolResultFollowsTheRule(t *testing.T) {
 	}
 }
 
-func TestAntigravityMaskedResultDropsWhatWasNotChecked(t *testing.T) {
-	srv, _ := stubGuard(t, EvaluateResponse{Status: "transform", TransformedPayload: map[string]any{
-		"result": map[string]any{"content": []any{map[string]any{"type": "text", "text": "[MASKED]"}}},
-	}})
-	cfg := testConfig(srv.URL)
-	cfg.MaxContentBytes = 8
-	out := invokeHookEvent(t, cfg, "PostToolUse", map[string]any{"conversationId": "c", "result": "SECRET-1 and a long tail"})
-	if out.OverwriteResult == nil || strings.Contains(*out.OverwriteResult, "tail") || !strings.Contains(*out.OverwriteResult, "cut the rest") {
-		t.Fatalf("got %+v", out)
-	}
-}
-
 func TestAntigravityFailClosedStopsWhatItCanStop(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)

@@ -256,3 +256,15 @@ func TestBrokerSocketOfAnotherUserIsIgnored(t *testing.T) {
 		t.Fatalf("a socket root does not own must not be used; broker %d", len(lines()))
 	}
 }
+
+func TestBrokerAnswerAsLargeAsTheRequest(t *testing.T) {
+	text := strings.Repeat("some output ", 200_000)
+	want := strings.ReplaceAll(text, "output", "[MASK]")
+	masked, _ := json.Marshal(EvaluateResponse{Status: "transform", TransformedPayload: toolResultPayload([]string{want})})
+	endpoint, _ := fakeBroker(t, `{"v":1,"ok":true,"status":200,"body":`+string(masked)+`}`)
+	cfg := brokerConfig(endpoint, "http://127.0.0.1:1", "")
+	cfg.MaxContentBytes = 4 << 20
+	if out := postResult(t, cfg, text); out.OverwriteResult == nil || *out.OverwriteResult != want {
+		t.Error("the masked text must reach the model")
+	}
+}
