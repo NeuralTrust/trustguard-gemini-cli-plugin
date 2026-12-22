@@ -430,6 +430,7 @@ func TestToolResponseBlocks(t *testing.T) {
 		{"falls back to returnDisplay", `{"llmContent":"","returnDisplay":"shown"}`, []string{"shown"}},
 		{"error before the generic text", `{"llmContent":"Could not read file.","error":{"message":"File not found: a"}}`, []string{"File not found: a", "Could not read file."}},
 		{"error equal to the text", `{"llmContent":"boom\n","error":{"message":"boom\n"}}`, []string{"boom\n"}},
+		{"error without a message", `{"llmContent":"x","error":{}}`, []string{"x"}},
 		{"error message only", `{"error":{"message":" boom "}}`, []string{"boom"}},
 		{"empty llmContent", `{"llmContent":""}`, nil},
 		{"unknown shape as json", `{"foo":1}`, []string{`{"foo":1}`}},

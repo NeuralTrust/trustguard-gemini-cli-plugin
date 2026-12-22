@@ -352,7 +352,7 @@ func toolOutputBlocks(in hookInput) []string {
 
 // failedCommandRE is the first line Antigravity writes in the result of a command
 // that exited with a code other than 0; such a command has no error.
-var failedCommandRE = regexp.MustCompile(`^Command exited with code -?0*[1-9]`)
+var failedCommandRE = regexp.MustCompile(`^Command exited with code -?[1-9]`)
 
 // notRunErrors start the error Antigravity gives for a call that never ran:
 // denied by its own permissions or by a hook.

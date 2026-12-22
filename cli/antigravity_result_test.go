@@ -127,6 +127,7 @@ func TestAntigravityDeniedCallIsNotAResult(t *testing.T) {
 	}{
 		"by a permission":           {`permission check failed for "cat x"`, "", false},
 		"by a hook":                 {"tool call denied by pre-tool hook: no", "", false},
+		"with blanks around":        {" tool call denied by pre-tool hook: no", " \n", false},
 		"quoted in another error":   {"exit 1: permission check failed for x", "", true},
 		"imitated next to a result": {"permission check failed for x", "the output", true},
 	} {
