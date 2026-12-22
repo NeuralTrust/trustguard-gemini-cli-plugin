@@ -18,10 +18,13 @@ Look for the managed config file:
 - Linux: `/etc/trustguard/gemini-cli.json`
 - Windows: `%ProgramData%\TrustGuard\gemini-cli.json`
 
+Antigravity reads `antigravity.json` in the same folder first, with the key of its
+own integration.
+
 If it exists and contains an `api_key`, setup is already done by IT. Tell the
 user their org firewall is managed — they cannot (and should not) override
 `api_key`, `data_url` or `fail_mode`. Skip to step 4 (verify). Soft prefs such
-as `transform_action` or `timeout_ms` can still live in `~/.trustguard/gemini-cli.json`.
+as `transform_action` or `timeout_ms` can, for Gemini CLI, still live in `~/.trustguard/gemini-cli.json`.
 
 Also check whether IT deployed the hooks through the Gemini CLI system settings
 file (`/etc/gemini-cli/settings.json` or the macOS/Windows equivalent). If so,

@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -40,10 +42,10 @@ type Config struct {
 	ConsumerID string `json:"consumer_id"`
 	// Events disables individual hook events, e.g. {"AfterTool": false}.
 	Events map[string]bool `json:"events"`
-	// PromptEnforcement controls Antigravity prompt blocking, which has no
-	// native deny. "off" records only. "inject" tells the model the request
-	// was blocked. "inject_terminate" also ends the turn when the reply is
-	// blocked. The hard gate remains PreToolUse.
+	// PromptEnforcement is what Antigravity does with a prompt a TrustGuard rule
+	// blocks. "block" (default) stops the turn before the model is called.
+	// "inject" only tells the model the request was blocked, "inject_terminate"
+	// also ends the turn when the reply is blocked, "off" records only.
 	PromptEnforcement string `json:"prompt_enforcement"`
 	// Broker is "auto" (default): when the TrustSensor endpoint agent serves
 	// this hook on the device, evaluate through its local broker, which
@@ -66,12 +68,25 @@ const (
 	defaultTimeoutMS       = 5000
 	defaultMaxContentBytes = 256 * 1024
 
+	promptEnforcementBlock           = "block"
 	promptEnforcementOff             = "off"
 	promptEnforcementInject          = "inject"
 	promptEnforcementInjectTerminate = "inject_terminate"
 )
 
-func defaultConfigPath() string {
+// configFileFor is dir's config file for host: Antigravity has its own, so it
+// can carry its own collector key, and shares gemini-cli.json without one.
+func configFileFor(dir, host string) string {
+	if host == hostAntigravity {
+		own := filepath.Join(dir, "antigravity.json")
+		if _, err := os.Stat(own); !errors.Is(err, fs.ErrNotExist) {
+			return own
+		}
+	}
+	return filepath.Join(dir, "gemini-cli.json")
+}
+
+func defaultConfigPath(host string) string {
 	if p := os.Getenv("TRUSTGUARD_GEMINI_CLI_CONFIG"); p != "" {
 		return p
 	}
@@ -79,25 +94,25 @@ func defaultConfigPath() string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".trustguard", "gemini-cli.json")
+	return configFileFor(filepath.Join(home, ".trustguard"), host)
 }
 
 // systemConfigPath is the managed (MDM-deployed) config location.
-func systemConfigPath() string {
+func systemConfigPath(host string) string {
 	if p := os.Getenv("TRUSTGUARD_GEMINI_CLI_SYSTEM_CONFIG"); p != "" {
 		return p
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		return "/Library/Application Support/TrustGuard/gemini-cli.json"
+		return configFileFor("/Library/Application Support/TrustGuard", host)
 	case "windows":
 		programData := os.Getenv("ProgramData")
 		if programData == "" {
 			programData = `C:\ProgramData`
 		}
-		return filepath.Join(programData, "TrustGuard", "gemini-cli.json")
+		return configFileFor(filepath.Join(programData, "TrustGuard"), host)
 	default:
-		return "/etc/trustguard/gemini-cli.json"
+		return configFileFor("/etc/trustguard", host)
 	}
 }
 
@@ -106,11 +121,13 @@ func systemConfigPath() string {
 //   - Managed (enterprise): the MDM system file carries an api_key or a
 //     broker setting. The key, its data_url, fail_mode and the broker
 //     settings are locked — user file and env cannot replace them. Soft prefs
-//     (timeout, transform_action, events, consumer_id) still layer normally.
+//     (timeout, transform_action, events, consumer_id) still layer normally
+//     for Gemini CLI. Antigravity keeps only report_notice and consumer_id
+//     open: the rest decide how a rule is applied.
 //   - Local / BYO: no managed key. User file then env win, as before.
-func loadConfig() Config {
+func loadConfig(host string) Config {
 	cfg := Config{}
-	if raw, err := os.ReadFile(systemConfigPath()); err == nil {
+	if raw, err := os.ReadFile(systemConfigPath(host)); err == nil {
 		_ = json.Unmarshal(raw, &cfg)
 		if strings.TrimSpace(cfg.APIKey) != "" || strings.TrimSpace(cfg.Broker) != "" {
 			cfg.managed = true
@@ -118,13 +135,18 @@ func loadConfig() Config {
 	}
 
 	overlay := Config{}
-	if path := defaultConfigPath(); path != "" {
+	if path := defaultConfigPath(host); path != "" {
 		if raw, err := os.ReadFile(path); err == nil {
 			_ = json.Unmarshal(raw, &overlay)
 		}
 	}
+	managed := cfg
 	applyOverlay(&cfg, overlay)
 	applyEnv(&cfg)
+	if cfg.managed && host == hostAntigravity {
+		managed.ReportNotice, managed.ConsumerID = cfg.ReportNotice, cfg.ConsumerID
+		cfg = managed
+	}
 	cfg.applyDefaults()
 	return cfg
 }
@@ -224,17 +246,23 @@ func (c *Config) applyDefaults() {
 	switch c.PromptEnforcement {
 	case promptEnforcementOff, promptEnforcementInject, promptEnforcementInjectTerminate:
 	default:
-		c.PromptEnforcement = promptEnforcementInject
+		c.PromptEnforcement = promptEnforcementBlock
 	}
 }
 
 func (c *Config) promptEnforcement() string {
 	switch c.PromptEnforcement {
-	case promptEnforcementOff, promptEnforcementInjectTerminate:
+	case promptEnforcementOff, promptEnforcementInject, promptEnforcementInjectTerminate:
 		return c.PromptEnforcement
 	default:
-		return promptEnforcementInject
+		return promptEnforcementBlock
 	}
+}
+
+// endsBlockedReply reports whether a blocked model reply ends the turn.
+func (c *Config) endsBlockedReply() bool {
+	mode := c.promptEnforcement()
+	return mode == promptEnforcementBlock || mode == promptEnforcementInjectTerminate
 }
 
 // brokerEndpoint is where to look for the TrustSensor broker; empty when it

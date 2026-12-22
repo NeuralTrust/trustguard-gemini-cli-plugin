@@ -35,7 +35,7 @@ func main() {
 		if len(os.Args) > 2 {
 			hint = os.Args[2]
 		}
-		err = runHook(os.Stdin, os.Stdout, loadConfig(), hint)
+		err = runHook(os.Stdin, os.Stdout, loadConfig, hint)
 	case "version":
 		fmt.Println(integrationVersion)
 	case "help", "-h", "--help":
@@ -61,7 +61,8 @@ Usage:
   trustguard-gemini-cli version      print version
 
 Runtime configuration (env wins over ~/.trustguard/gemini-cli.json, except when
-MDM managed mode locks api_key/data_url/fail_mode/broker):
+MDM managed mode locks api_key/data_url/fail_mode/broker). Antigravity reads
+antigravity.json next to it first, and managed mode locks its enforcement too:
   TRUSTGUARD_DATA_URL            data-plane base URL   (default http://localhost:8081)
   TRUSTGUARD_API_KEY             org Gemini CLI collector API key (tgk_…)
   TRUSTGUARD_FAIL_MODE           open|closed on guard errors (default open)

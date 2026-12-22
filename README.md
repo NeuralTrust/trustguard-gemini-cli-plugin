@@ -97,21 +97,34 @@ A clean verdict, and fail-open, answer `{"decision":"allow"}`: Antigravity
 denies the tool on an empty decision, and it still applies the developer's own
 permission settings after an allow.
 
-Antigravity's payloads carry no prompt, reply or tool output, so the hook
-reads them from `transcriptPath`. `PreInvocation` sends the `<USER_REQUEST>`
-of the latest `USER_INPUT` that has no reply yet. `PostInvocation` sends the
-latest `PLANNER_RESPONSE` text and skips model calls that only requested
-tools. Antigravity writes a tool's output to the transcript only after
-`PostToolUse`, so the output (or error) is evaluated on the next
-`PreInvocation`, right before the model reads it; if TrustGuard blocks it, the
-model is told to treat it as untrusted. `PostToolUse` records the call and its
-error. If the transcript cannot be read, the hook sends a short summary
-instead.
-Prompt blocking is soft: with `prompt_enforcement` `inject` (the default) a
-blocked prompt is injected back to the model, and `inject_terminate` also ends
-the turn when the reply is blocked. `off` only records. The hard guarantee is
-still `PreToolUse`. A blocked prompt or tool names the detector or gate in the
-message. The hook never rewrites tool arguments from TrustGuard's answer: a
+The hook answers with what the TrustGuard rule says, on every step Antigravity
+lets it act on. This needs CLI 1.5.22 or App 2.38 (1.5.30 recommended):
+
+- **Prompt** (`PreInvocation`): a blocked prompt stops the turn before the model
+  is called. Antigravity keeps the message in the conversation, so the hook
+  checks every message the model has not answered yet, and the developer is told
+  to start a new conversation. A prompt cannot be rewritten or confirmed, so a
+  rule that masks or asks blocks it too; `transform_action: allow` lets a masked
+  one through as written.
+- **Tool result** (`PostToolUse`): a blocked result is replaced with a notice
+  and a masked one with the masked text, before the model reads it. This covers
+  commands that finish in the background. Antigravity does not replace the error of a tool that failed, such as an MCP
+  error, so when a rule blocks or masks it the turn stops before the model
+  reads it.
+- **Reply** (`PostInvocation`): a blocked reply ends the turn. The developer has
+  already seen it.
+
+The prompt and the reply come from `transcriptPath`; without it the prompt comes
+from `lastUserInput`. Older versions send no tool result: the hook reads every
+output from the transcript on the next `PreInvocation` and stops the turn there.
+
+`prompt_enforcement` weakens this on purpose: `inject` only tells the model the
+request was blocked, `inject_terminate` also ends the turn on a blocked reply,
+`off` only records.
+
+Set `transform_action: deny` where nobody may approve a masked command.
+A blocked prompt or tool names the detector or gate in the message. The hook
+never rewrites tool arguments from TrustGuard's answer: a
 DLP `transform` asks (`force_ask`) on the original command, also with
 `transform_action: allow` when the transform would have changed the command.
 
@@ -119,9 +132,9 @@ DLP `transform` asks (`force_ask`) on the original command, also with
 |---|---|---|---|
 | `PreToolUse` (`run_command`) | `mcp` tools/call | input | `deny`, `force_ask` or `allow` (never `overwrite`) |
 | `PreToolUse` (other tools) | `mcp` tools/call | input | same |
-| `PostToolUse` | `mcp` result (tool arguments or error) | output | `{}` |
-| `PreInvocation` | `llm` user prompt, or `mcp` result with the tool output on later calls | input / output | `injectSteps` when the prompt or the tool output is blocked and enforcement is on |
-| `PostInvocation` | `llm` | output | `terminationBehavior: terminate` only with `prompt_enforcement: inject_terminate` |
+| `PostToolUse` | `mcp` result (the tool's output or error) | output | `overwriteResult` when the result is blocked or masked |
+| `PreInvocation` | `llm` user prompt, or `mcp` result with a failed tool's error | input / output | `errorMessage` and `terminationBehavior: terminate` when either is blocked |
+| `PostInvocation` | `llm` | output | `terminationBehavior: terminate` when the reply is blocked |
 | `Stop` | `llm` | output | `{}` |
 
 `source.application` is `antigravity-plugin` and the raw payload is
@@ -148,8 +161,14 @@ make build
 cp bin/trustguard-gemini-cli ~/.trustguard/bin/trustguard-gemini-cli
 ```
 
-Fail-open is the default. Fail-closed denies `PreToolUse` when TrustGuard is
-unreachable and still lets the telemetry events through.
+Fail-open is the default. Fail-closed stops the prompt, denies the tool call and
+withholds the tool result when TrustGuard is unreachable; `PostInvocation` and
+`Stop` still go through.
+
+Antigravity reads `antigravity.json`, next to `gemini-cli.json` in the managed
+and user folders, so each product can use the key of its own integration.
+Without that file it uses `gemini-cli.json`. In managed mode a developer can
+change only `report_notice` and `consumer_id` for Antigravity.
 
 `attributes.user.email` is the signed-in Google account from
 `~/.gemini/google_accounts.json` (`GEMINI_CLI_HOME` honoured). `consumer_id` is
@@ -175,6 +194,7 @@ environment variables winning unless MDM managed mode locks the field:
 | `timeout_ms` | `TRUSTGUARD_TIMEOUT_MS` | `5000` | Per-call evaluate timeout |
 | `max_content_bytes` | — | `262144` | Tool result bytes sent to the guard |
 | `consumer_id` | `TRUSTGUARD_CONSUMER_ID` | — | Sent as `consumer_id` when set |
+| `prompt_enforcement` | `TRUSTGUARD_PROMPT_ENFORCEMENT` | `block` | Antigravity only: `block`, `inject`, `inject_terminate` or `off` |
 | `events` | — | all on | Disable events, e.g. `{"AfterTool": false}` |
 | `broker` | `TRUSTGUARD_BROKER` | `auto` | `auto` evaluates through the TrustSensor agent's broker where it serves the hook; `off` always uses `api_key` |
 | `broker_endpoint` | `TRUSTGUARD_BROKER_ENDPOINT` | the agent's socket or pipe | Replaces the broker's endpoint (tests) |

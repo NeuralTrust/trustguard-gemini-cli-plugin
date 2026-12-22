@@ -16,6 +16,9 @@ var userRequestRE = regexp.MustCompile(`(?s)<USER_REQUEST>(.*?)</USER_REQUEST>`)
 // transcriptTurn is the latest user turn in an Antigravity JSONL transcript.
 // The file format is not a public contract; callers fall back when ok is false.
 type transcriptTurn struct {
+	// prompt is every user message since the latest PLANNER_RESPONSE. A message
+	// blocked before the model stays in the conversation with no reply, and the
+	// next model call reads it with the new one.
 	prompt        string
 	reply         string
 	promptPending bool
@@ -24,6 +27,8 @@ type transcriptTurn struct {
 	// toolOutputs are the tool steps after the latest PLANNER_RESPONSE: the
 	// results the next model call is about to read.
 	toolOutputs []string
+	// toolErrors are the toolOutputs of the calls that failed.
+	toolErrors []string
 }
 
 func transcriptPathOf(in hookInput) string {
@@ -95,20 +100,26 @@ func readTranscriptTurn(path string) transcriptTurn {
 		switch stepKind(obj) {
 		case "USER_INPUT":
 			turn.ok = true
-			turn.prompt = stepBody(obj)
+			if turn.promptPending && turn.prompt != "" {
+				turn.prompt += "\n\n" + stepBody(obj)
+			} else {
+				turn.prompt = stepBody(obj)
+			}
 			turn.promptPending = true
 			turn.reply = ""
 			turn.replyReady = false
-			turn.toolOutputs = nil
 		case "PLANNER_RESPONSE":
 			turn.ok = true
 			turn.reply = stepBody(obj)
 			turn.promptPending = false
 			turn.replyReady = turn.reply != ""
-			turn.toolOutputs = nil
+			turn.toolOutputs, turn.toolErrors = nil, nil
 		default:
 			if text := toolStepOutput(obj); text != "" && !turn.promptPending {
 				turn.toolOutputs = append(turn.toolOutputs, text)
+				if failed, _ := obj["error"].(string); strings.TrimSpace(failed) != "" {
+					turn.toolErrors = append(turn.toolErrors, text)
+				}
 			}
 		}
 	}

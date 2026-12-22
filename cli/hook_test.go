@@ -63,7 +63,7 @@ func invokeHookEventRaw(t *testing.T, cfg Config, event string, input map[string
 	t.Helper()
 	raw, _ := json.Marshal(input)
 	var out bytes.Buffer
-	if err := runHook(bytes.NewReader(raw), &out, cfg, event); err != nil {
+	if err := runHook(bytes.NewReader(raw), &out, func(string) Config { return cfg }, event); err != nil {
 		t.Fatalf("runHook: %v", err)
 	}
 	return out.Bytes()
@@ -774,7 +774,7 @@ func TestAntigravityPreToolUseMCPTransformAsksOnOriginalCommand(t *testing.T) {
 	}
 }
 
-func TestAntigravityPostToolUseIsTelemetry(t *testing.T) {
+func TestAntigravityPostToolUseBeforeResultsIsTelemetry(t *testing.T) {
 	srv, captured := stubGuard(t, blockResponse("secret", "dlp"))
 	out := invokeHookEvent(t, testConfig(srv.URL), "PostToolUse", map[string]any{
 		"conversationId": "conv_1",
@@ -803,8 +803,8 @@ func TestAntigravityPreInvocationSendsPrompt(t *testing.T) {
 		"invocationNum":  n,
 		"transcriptPath": path,
 	})
-	if len(out.InjectSteps) != 1 || out.InjectSteps[0].EphemeralMessage == "" {
-		t.Fatalf("expected an injected block message, got %+v", out)
+	if out.TerminationBehavior != "terminate" {
+		t.Fatalf("a blocked prompt must stop the turn, got %+v", out)
 	}
 	messages := (*captured)["payload"].(map[string]any)["messages"].([]any)
 	content := messages[0].(map[string]any)["content"]
@@ -875,7 +875,9 @@ func TestAntigravityPromptHasNoJSONEscapes(t *testing.T) {
 
 func TestAntigravityPreInvocationInjectsDetector(t *testing.T) {
 	srv, _ := stubGuard(t, blockResponse("jailbreak", "rt-prompt-guard"))
-	out := invokeHookEvent(t, testConfig(srv.URL), "PreInvocation", map[string]any{
+	cfg := testConfig(srv.URL)
+	cfg.PromptEnforcement = "inject"
+	out := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{
 		"conversationId": "conv_1",
 		"transcriptPath": writeTranscript(t, `{"type":"USER_INPUT","content":"<USER_REQUEST>x</USER_REQUEST>"}`+"\n"),
 	})
@@ -924,7 +926,9 @@ func TestAntigravityPreInvocationSendsToolOutput(t *testing.T) {
 
 func TestAntigravityPreInvocationFlagsToolOutput(t *testing.T) {
 	srv, _ := stubGuard(t, blockResponse("prompt_injection", "rt-prompt-guard"))
-	out := invokeHookEvent(t, testConfig(srv.URL), "PreInvocation", map[string]any{
+	cfg := testConfig(srv.URL)
+	cfg.PromptEnforcement = promptEnforcementInject
+	out := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{
 		"conversationId": "conv_1",
 		"invocationNum":  1,
 		"transcriptPath": writeTranscript(t, agyTranscript),
@@ -1012,7 +1016,7 @@ func TestAntigravityFailOpenAllowsPreToolUse(t *testing.T) {
 	}
 }
 
-func TestAntigravityFailClosedDeniesOnlyPreToolUse(t *testing.T) {
+func TestAntigravityFailClosedDeniesPreToolUse(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))

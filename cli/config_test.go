@@ -26,7 +26,7 @@ func TestEnvFillsConfig(t *testing.T) {
 	t.Setenv("TRUSTGUARD_FAIL_MODE", "closed")
 	t.Setenv("TRUSTGUARD_TIMEOUT_MS", "750")
 
-	cfg := loadConfig()
+	cfg := loadConfig(hostGeminiCLI)
 	if cfg.APIKey != "tgk_env" || cfg.DataURL != "https://env.example" || cfg.FailMode != "closed" || cfg.TimeoutMS != 750 {
 		t.Fatalf("env not applied: %+v", cfg)
 	}
@@ -52,7 +52,7 @@ func TestManagedModeLocksKeyFields(t *testing.T) {
 	t.Setenv("TRUSTGUARD_DATA_URL", "https://env.example")
 	t.Setenv("TRUSTGUARD_FAIL_MODE", "open")
 
-	cfg := loadConfig()
+	cfg := loadConfig(hostGeminiCLI)
 	if !cfg.managed {
 		t.Fatal("expected managed mode")
 	}
@@ -89,12 +89,12 @@ func TestBrokerDefaultsToAutoAndEnvTurnsItOff(t *testing.T) {
 	t.Setenv("TRUSTGUARD_BROKER", "")
 	t.Setenv("TRUSTGUARD_BROKER_ENDPOINT", "")
 
-	cfg := loadConfig()
+	cfg := loadConfig(hostGeminiCLI)
 	if cfg.Broker != "auto" || cfg.brokerEndpoint() != defaultBrokerEndpoint() {
 		t.Fatalf("the broker must default to auto at the agent's endpoint, got %q %q", cfg.Broker, cfg.brokerEndpoint())
 	}
 	t.Setenv("TRUSTGUARD_BROKER", "off")
-	if cfg := loadConfig(); cfg.brokerEndpoint() != "" {
+	if cfg := loadConfig(hostGeminiCLI); cfg.brokerEndpoint() != "" {
 		t.Fatalf("TRUSTGUARD_BROKER=off must turn the broker off, got %q", cfg.brokerEndpoint())
 	}
 }
@@ -114,7 +114,7 @@ func TestManagedBrokerIsLocked(t *testing.T) {
 	t.Setenv("TRUSTGUARD_BROKER", "off")
 	t.Setenv("TRUSTGUARD_FAIL_MODE", "open")
 
-	cfg := loadConfig()
+	cfg := loadConfig(hostGeminiCLI)
 	if !cfg.managed {
 		t.Fatal("a managed broker setting must enable managed mode")
 	}
