@@ -72,6 +72,13 @@ the file themselves:
 
 Path: `~/.trustguard/gemini-cli.json`, `chmod 600`.
 
+If the machine runs Antigravity, it needs its own key: of a **Google
+Antigravity** integration (type `antigravity`). Have the user create
+`~/.trustguard/antigravity.json` (`chmod 600`) with only
+`{ "api_key": "tgk_REPLACE_ME" }`; the rest comes from `gemini-cli.json`. If
+Antigravity uses a Gemini CLI key today, point them to "Integration key" in the
+repository's README first.
+
 ## 4. Verify
 
 ```bash

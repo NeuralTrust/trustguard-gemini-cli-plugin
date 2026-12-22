@@ -37,7 +37,9 @@ build instead.
 
 1. Deploy `trustguard-gemini-cli` onto developer machines (PATH or
    `~/.trustguard/bin`) together with `hooks/trustguard-hook.js`.
-2. Drop a managed config with the org Gemini CLI collector key:
+2. Drop a managed config with the org Gemini CLI collector key. Where Antigravity
+   runs, add `antigravity.json` next to it with its own key (see
+   [Integration key](#integration-key)):
    - macOS: `/Library/Application Support/TrustGuard/gemini-cli.json`
    - Linux: `/etc/trustguard/gemini-cli.json`
    - Windows: `%ProgramData%\TrustGuard\gemini-cli.json`
@@ -126,6 +128,33 @@ chunks, four at a time:
 
 ## Antigravity
 
+### Integration key
+
+Use the `tgk_…` key of a **Google Antigravity** integration (type
+`antigravity`), in `antigravity.json` next to `gemini-cli.json`:
+
+```json
+{ "api_key": "tgk_…" }
+```
+
+TrustGuard recognises Antigravity's own tools (`run_command`, `edit_file`…) only
+under that type. Without this file Antigravity uses the key in `gemini-cli.json`.
+If that key is of a Gemini CLI integration, controls that tell an agent's own tools
+from MCP tools do not work as expected.
+
+> **Already using a Gemini CLI key for Antigravity?** Before you change it:
+>
+> 1. Create a Google Antigravity integration and assign it the same policy.
+> 2. Link again any MCP server you had linked to a connection of the old
+>    integration, and review the rules that name that integration or its type.
+>    Those links belong to one integration and do not move to the new one.
+> 3. Create `antigravity.json` with the new key (in the managed folder under
+>    MDM). The hooks need no reinstall.
+
+The TrustSensor broker needs no key and keeps the two hosts apart.
+
+### Events
+
 The same binary covers Antigravity (IDE, CLI and `agy`). Antigravity does not
 send the event name, so the installer passes it as `hook PreToolUse` and the
 other four events. Only `PreToolUse` can deny a tool call. A policy `ask`
@@ -162,6 +191,9 @@ The hook does the same when `events` turns `PostToolUse` off.
 request was blocked, `inject_terminate` also ends the turn on a blocked reply,
 `off` only records.
 
+A finding of a control in Monitor (`report`) tells Antigravity nothing: the answer
+is the one a clean event gets.
+
 Set `transform_action: deny` where nobody may approve a masked command.
 A blocked prompt or tool names the detector or gate in the message. The hook
 never rewrites tool arguments from TrustGuard's answer: a
@@ -177,21 +209,41 @@ DLP `transform` asks (`force_ask`) on the original command, also with
 | `PostInvocation` | `llm` | output | `errorMessage` and `terminationBehavior: terminate` when the reply is blocked |
 | `Stop` | `llm` | output | `{}` |
 
+### Attributes
+
 `source.application` is `antigravity-plugin` and the event's metadata is
-`attributes.antigravity`. Shell input is `toolCall.args.CommandLine`.
+`attributes.antigravity`. Shell input is `toolCall.args.CommandLine`. The plugin
+adds two fields:
+
+| Field | Value |
+|---|---|
+| `plugin_version` | Version of the `trustguard-gemini-cli` binary |
+| `ci` | `"true"` when the `CI` environment variable is true (`true`, `1`); omitted otherwise |
+
+### Install
 
 Install downloads the pinned binary when it is missing, runs `PreToolUse`
 through the bootstrap against an unreachable guard in closed mode, and only
 then merges a `trustguard` entry into `~/.gemini/config/hooks.json`. If the
 answer is not `deny`, nothing is written. `make build` alone does not install
-a binary. Workspace `.agents/hooks.json` is optional;
-some CLI versions ignore it.
+a binary.
 
 ```bash
 python3 scripts/install-antigravity-hooks.py --user
-# optional workspace copy:
+```
+
+To cover a single project, install in its `.agents/hooks.json` **instead**
+(some CLI versions ignore that file):
+
+```bash
 python3 scripts/install-antigravity-hooks.py --workspace /path/to/project
 ```
+
+Do not install in both. Antigravity 2.42.0 runs the hooks of the two files, so
+every event is evaluated and recorded twice and each tool call waits for both.
+The installer warns when it sees both: the user file, and the workspace it
+installs in or the current directory. To fix it, delete the `trustguard` entry of
+`.agents/hooks.json`.
 
 To run a checkout instead of the pinned release, copy it where the bootstrap
 looks first. That copy wins over the downloaded binary:
@@ -219,7 +271,7 @@ Antigravity.
 `~/.gemini/google_accounts.json` (`GEMINI_CLI_HOME` honoured). `consumer_id` is
 only sent when set via `TRUSTGUARD_CONSUMER_ID` or `consumer_id` in config;
 otherwise it is omitted. The Gemini CLI event's metadata travels in
-`attributes.gemini_cli`.
+`attributes.gemini_cli`, with the same `plugin_version` and `ci` fields.
 
 Model traffic is not inspected by these hooks. To govern it, point Gemini CLI
 at a TrustGate LLM application with `GOOGLE_GEMINI_BASE_URL`.

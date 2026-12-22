@@ -64,7 +64,7 @@ Runtime configuration (env wins over ~/.trustguard/gemini-cli.json, except when
 MDM managed mode locks api_key/data_url/fail_mode/broker). Antigravity also reads
 antigravity.json next to it, which wins, and managed mode locks its enforcement too:
   TRUSTGUARD_DATA_URL            data-plane base URL   (default http://localhost:8081)
-  TRUSTGUARD_API_KEY             org collector API key (tgk_…); for Antigravity, an Antigravity integration's
+  TRUSTGUARD_API_KEY             org collector API key (tgk_…); Antigravity needs its own integration's
   TRUSTGUARD_FAIL_MODE           open|closed on guard errors (default open)
   TRUSTGUARD_TIMEOUT_MS          evaluate timeout in ms      (default 5000)
   TRUSTGUARD_BROKER              auto|off: evaluate through the TrustSensor agent's broker (default auto)
