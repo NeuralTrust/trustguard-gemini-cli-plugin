@@ -87,6 +87,22 @@ plugin: sent as plain `all` input, TrustGuard would score them as user prompts
 (jailbreak, toxicity, moderation) instead of tool arguments.
 | `AfterTool` | `mcp` result | output | Detector `block` replaces the tool result with the reason; gate `ask` is ignored |
 
+### Large tool outputs
+
+A tool output over `max_content_bytes` is checked whole, in up to 16 overlapping
+chunks, four at a time:
+
+- A blocked chunk blocks the whole output.
+- In Antigravity, masked chunks are joined back into one text. When a masked value
+  falls where two chunks overlap and they cannot be joined safely, the output is
+  withheld.
+- If a chunk fails, time runs out (25 seconds for each hook run) or the output needs
+  more than 16 chunks (about 4 MB by default), `fail_mode` applies. `open` lets the
+  unchecked part through, logs it, and still applies what the other chunks found.
+- Each chunk is one evaluation in TrustGuard: it counts toward the rate limit and
+  has its own activity entry. The chunks share `session_id` and carry their position
+  in `attributes.gemini_cli.chunk` or `attributes.antigravity.chunk`.
+
 ## Antigravity
 
 The same binary covers Antigravity (IDE, CLI and `agy`). Antigravity does not
@@ -120,19 +136,6 @@ The prompt and the reply come from `transcriptPath`; without it the prompt comes
 from `lastUserInput`. Older versions send no tool result: the hook reads every
 output from the transcript on the next `PreInvocation` and stops the turn there.
 The hook does the same when `events` turns `PostToolUse` off.
-
-A tool output over `max_content_bytes` is checked whole, in up to 16 overlapping
-chunks, four at a time:
-
-- A blocked chunk blocks the whole output.
-- Masked chunks are joined back into one text. When a masked value falls where two
-  chunks overlap and they cannot be joined safely, the output is withheld.
-- If a chunk fails, time runs out (25 seconds for each hook run) or the output needs
-  more than 16 chunks (about 4 MB by default), `fail_mode` applies. `open` lets the
-  unchecked part through, logs it, and still applies what the other chunks found.
-- Each chunk is one evaluation in TrustGuard: it counts toward the rate limit and
-  has its own activity entry. The chunks share `session_id` and carry their position
-  in `attributes.antigravity.chunk`.
 
 `prompt_enforcement` weakens this on purpose: `inject` only tells the model the
 request was blocked, `inject_terminate` also ends the turn on a blocked reply,
@@ -213,7 +216,7 @@ environment variables winning unless MDM managed mode locks the field:
 | `transform_action` | `TRUSTGUARD_TRANSFORM_ACTION` | `ask` | What a DLP `transform` verdict does on `BeforeTool`: `ask`, `deny` or `allow` |
 | `report_notice` | — | `true` | Show report-only findings to the developer |
 | `timeout_ms` | `TRUSTGUARD_TIMEOUT_MS` | `5000` | Per-call evaluate timeout |
-| `max_content_bytes` | — | `262144` | Tool result bytes sent to the guard in one request. Larger Antigravity outputs go in chunks |
+| `max_content_bytes` | — | `262144` | Tool result bytes sent to the guard in one request. Larger outputs go in [chunks](#large-tool-outputs) |
 | `consumer_id` | `TRUSTGUARD_CONSUMER_ID` | — | Sent as `consumer_id` when set |
 | `prompt_enforcement` | `TRUSTGUARD_PROMPT_ENFORCEMENT` | `block` | Antigravity only: `block`, `inject`, `inject_terminate` or `off` |
 | `events` | — | all on | Disable events, e.g. `{"AfterTool": false}` |

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
 
 func testConfig(url string) Config {
@@ -432,58 +431,6 @@ func TestToolResponseBlocks(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestClipBlocks(t *testing.T) {
-	tests := []struct {
-		name   string
-		blocks []string
-		budget int
-		want   []string
-	}{
-		{"fits", []string{"ab", "cd"}, 10, []string{"ab", "cd"}},
-		{"budget spans blocks", []string{"abc", "def", "ghi"}, 5, []string{"abc", "de"}},
-		{"later blocks dropped", []string{"abc", "def"}, 3, []string{"abc"}},
-		{"rune safe cut", []string{"aéé"}, 2, []string{"a"}},
-		{"cut leaves only blanks", []string{"abc", "  d"}, 5, []string{"abc"}},
-		{"no blocks", nil, 5, nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := clipBlocks(tt.blocks, tt.budget)
-			if len(got) != len(tt.want) || strings.Join(got, "|") != strings.Join(tt.want, "|") {
-				t.Fatalf("got %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestClipIsRuneSafe(t *testing.T) {
-	for n := 0; n <= 8; n++ {
-		got := clip("héllo wörld", n)
-		if !utf8.ValidString(got) || len(got) > n {
-			t.Fatalf("clip(%d) = %q: invalid or over budget", n, got)
-		}
-	}
-	if got := clip("short", 10); got != "short" {
-		t.Fatalf("expected untouched, got %q", got)
-	}
-}
-
-func TestAfterToolPayloadBudgetAcrossBlocks(t *testing.T) {
-	srv, captured := stubGuard(t, EvaluateResponse{Status: "allow"})
-	cfg := testConfig(srv.URL)
-	cfg.MaxContentBytes = 6
-	_ = invokeHook(t, cfg, map[string]any{
-		"hook_event_name": "AfterTool",
-		"tool_name":       "search",
-		"tool_response": map[string]any{
-			"llmContent": []any{map[string]any{"text": "abcd"}, map[string]any{"text": "éééé"}, map[string]any{"text": "zzz"}},
-		},
-	})
-	if got := resultTexts(t, captured); strings.Join(got, "|") != "abcd|é" {
-		t.Fatalf("expected shared budget with rune-safe cut, got %q", got)
 	}
 }
 

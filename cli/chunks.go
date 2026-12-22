@@ -19,6 +19,12 @@ const (
 	chunkOverlap = 4 << 10
 )
 
+// chunkEventFields identify a hook event: Antigravity's fields, then Gemini CLI's.
+var chunkEventFields = []string{
+	"conversationId", "rootConversationId", "stepIdx", "invocationNum", "toolCall",
+	"hook_event_name", "timestamp", "tool_name", "mcp_context",
+}
+
 var errTooLarge = errors.New("too large to check whole")
 
 // textChunk is a piece of a tool's output and where it starts.
@@ -146,6 +152,10 @@ func evaluateChunks(ctx context.Context, cfg Config, in hookInput, base Evaluate
 			masked[i], ok = maskedToolResult(v.transformed)
 			readable = readable && ok
 		}
+		if in.HookEventName == "AfterTool" && !v.fromTransform && v.permission == permissionAsk {
+			// Gemini CLI has no confirmation for a result: a gate's ask is ignored.
+			continue
+		}
 		merged = strongerVerdict(merged, v)
 	}
 	if noKey == len(chunks) {
@@ -214,7 +224,7 @@ func chunkRequest(base EvaluateRequest, in hookInput, text string, index, total 
 	}
 	event, _ := base.Attributes[attributeKey(in)].(map[string]any)
 	id := map[string]any{"chunk": map[string]any{"index": index, "total": total}}
-	for _, key := range []string{"conversationId", "rootConversationId", "stepIdx", "invocationNum", "toolCall"} {
+	for _, key := range chunkEventFields {
 		if v, ok := event[key]; ok {
 			id[key] = v
 		}

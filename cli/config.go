@@ -33,7 +33,7 @@ type Config struct {
 	// TimeoutMS bounds each /v1/evaluate call.
 	TimeoutMS int `json:"timeout_ms"`
 	// MaxContentBytes is the most tool output sent to the guard in one request.
-	// Antigravity's larger outputs go in chunks.
+	// Larger outputs go in chunks.
 	MaxContentBytes int `json:"max_content_bytes"`
 	// ConsumerID is set only by MDM / TRUSTGUARD_CONSUMER_ID. When empty the
 	// evaluate request omits consumer_id; the account email still travels in
@@ -68,7 +68,7 @@ const (
 	defaultTransformAction = "ask"
 	defaultTimeoutMS       = 5000
 	defaultMaxContentBytes = 256 * 1024
-	// defaultBudget leaves the hook 5 s of Antigravity's 30 to start and answer.
+	// defaultBudget leaves the hook 5 s of the host's 30 to start and answer.
 	defaultBudget = 25 * time.Second
 	// promptReserve is the part of the budget tool output leaves for the prompt.
 	promptReserve = 5

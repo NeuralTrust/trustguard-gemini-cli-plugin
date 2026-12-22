@@ -445,3 +445,99 @@ func TestLongConversationIsNotCutOutput(t *testing.T) {
 		t.Fatalf("got %+v", out)
 	}
 }
+
+func afterTool(t *testing.T, cfg Config, response any) hookOutput {
+	t.Helper()
+	return invokeHook(t, cfg, map[string]any{
+		"hook_event_name": "AfterTool", "session_id": "s", "tool_name": "mcp_files_read",
+		"mcp_context":   map[string]any{"server_name": "files", "tool_name": "read"},
+		"tool_response": response,
+	})
+}
+
+func TestAfterToolChecksTheWholeResult(t *testing.T) {
+	text := numberedLines(400)
+	parts := []any{map[string]any{"text": text}, map[string]any{"text": chunkSecret}}
+	for name, response := range map[string]any{
+		"one text": map[string]any{"llmContent": text + chunkSecret},
+		"parts":    map[string]any{"llmContent": parts},
+		"error":    map[string]any{"error": map[string]any{"message": text + chunkSecret}},
+	} {
+		for verdict, answer := range map[string]func(string, http.ResponseWriter){"block": blockAnswer, "mask": maskAnswer} {
+			cfg, _ := chunkGuard(t, 2048, answer)
+			out := afterTool(t, cfg, response)
+			if out.Decision != "deny" || out.OverwriteResult != nil || strings.Contains(out.Reason, chunkSecret) {
+				t.Errorf("%s, %s: got %+v", name, verdict, out)
+			}
+		}
+	}
+	cfg, calls := chunkGuard(t, 2048, blockAnswer)
+	if out := afterTool(t, cfg, map[string]any{"llmContent": text}); out.Decision != "" || calls.Load() < 6 {
+		t.Errorf("clean: got %+v after %d calls", out, calls.Load())
+	}
+}
+
+func TestAfterToolChunkFailure(t *testing.T) {
+	for mode, want := range map[string]string{"open": "", "closed": "deny"} {
+		cfg, _ := chunkGuard(t, 1024, blockAnswer)
+		cfg.FailMode = mode
+		if out := afterTool(t, cfg, map[string]any{"llmContent": numberedLines(3000)}); out.Decision != want {
+			t.Errorf("%s, over the maximum: got %+v", mode, out)
+		}
+		cfg, _ = chunkGuard(t, 1024, func(_ string, w http.ResponseWriter) {
+			time.Sleep(200 * time.Millisecond)
+			reply(w, EvaluateResponse{Status: "allow"})
+		})
+		cfg.FailMode, cfg.budget = mode, 300*time.Millisecond
+		if out := afterTool(t, cfg, map[string]any{"llmContent": numberedLines(400)}); out.Decision != want {
+			t.Errorf("%s, out of time: got %+v", mode, out)
+		}
+		cfg, _ = chunkGuard(t, 1024, blockAnswer)
+		cfg.FailMode = mode
+		var stdout strings.Builder
+		event := `{"hook_event_name":"AfterTool","tool_response":{"llmContent":"` + strings.Repeat("x", maxHookInputBytes) + `"}}`
+		err := runHook(strings.NewReader(event), &stdout, func(string) Config { return cfg }, "")
+		if denied := strings.Contains(stdout.String(), `"decision":"deny"`); denied != (mode == "closed") || (err != nil) != (mode == "open") {
+			t.Errorf("%s, event over the limit: got %q, %v", mode, stdout.String(), err)
+		}
+	}
+}
+
+// One evaluation ignores a gate's ask here, so a chunk's must not add up to more.
+func TestAfterToolChunksIgnoreAGateAsk(t *testing.T) {
+	cfg, _ := chunkGuard(t, 1024, func(text string, w http.ResponseWriter) {
+		if strings.HasPrefix(text, "line 00000") {
+			reply(w, EvaluateResponse{Status: "ask"})
+			return
+		}
+		maskAnswer(text, w)
+	})
+	cfg.TransformAction = "allow"
+	if out := afterTool(t, cfg, map[string]any{"llmContent": numberedLines(100) + chunkSecret}); out.Decision != "" {
+		t.Fatalf("got %+v", out)
+	}
+}
+
+func TestAfterToolChunksCarryTheToolCall(t *testing.T) {
+	var parts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req EvaluateRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		event, _ := req.Attributes["gemini_cli"].(map[string]any)
+		server, _ := event["mcp_context"].(map[string]any)
+		if req.SessionID != "s" || event["tool_name"] != "mcp_files_read" || server["server_name"] != "files" {
+			t.Errorf("session %q, event %v", req.SessionID, event)
+		}
+		if event["chunk"] != nil {
+			parts.Add(1)
+		}
+		reply(w, EvaluateResponse{Status: "allow"})
+	}))
+	t.Cleanup(srv.Close)
+	cfg := testConfig(srv.URL)
+	cfg.MaxContentBytes = 2048
+	afterTool(t, cfg, map[string]any{"llmContent": numberedLines(300)})
+	if parts.Load() < 2 {
+		t.Fatalf("%d chunks", parts.Load())
+	}
+}
