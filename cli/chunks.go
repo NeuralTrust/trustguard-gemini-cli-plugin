@@ -172,7 +172,7 @@ func evaluateChunks(ctx context.Context, cfg Config, in hookInput, base Evaluate
 	if merged.fromTransform {
 		merged.transformed = nil
 		if whole, ok := stitchChunks(chunks, masked, rest); ok && readable {
-			merged.transformed = toolResultPayload([]string{whole})
+			merged.transformed = toolResultPayload([]string{whole}, false)
 		}
 	}
 	return toHookOutput(cfg, in, merged)
@@ -219,6 +219,8 @@ func runChunks(ctx context.Context, cfg Config, in hookInput, base EvaluateReque
 // event, so the chunks can be told to belong together and each request stays
 // within the size TrustGuard and the TrustSensor broker accept.
 func chunkRequest(base EvaluateRequest, in hookInput, text string, index, total int) EvaluateRequest {
+	whole, _ := base.Payload["result"].(map[string]any)
+	failed, _ := whole["isError"].(bool)
 	attrs := make(map[string]any, len(base.Attributes))
 	for k, v := range base.Attributes {
 		attrs[k] = v
@@ -232,7 +234,7 @@ func chunkRequest(base EvaluateRequest, in hookInput, text string, index, total 
 	}
 	attrs[attributeKey(in)] = id
 	base.Attributes = attrs
-	base.Payload = toolResultPayload([]string{text})
+	base.Payload = toolResultPayload([]string{text}, failed)
 	return base
 }
 

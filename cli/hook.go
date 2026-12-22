@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -349,12 +350,49 @@ func toolOutputBlocks(in hookInput) []string {
 	return blocks
 }
 
-// toolResultPayload is an MCP result with one text block per text.
-func toolResultPayload(texts []string) map[string]any {
+// failedCommandRE is the first line Antigravity writes in the result of a command
+// that exited with a code other than 0; such a command has no error.
+var failedCommandRE = regexp.MustCompile(`^Command exited with code -?0*[1-9]`)
+
+// notRunErrors start the error Antigravity gives for a call that never ran:
+// denied by its own permissions or by a hook.
+var notRunErrors = []string{"permission check failed for ", "tool call denied by pre-tool hook"}
+
+// toolNotRun reports a call that was denied, so it has no result to evaluate. A
+// call that brings one is evaluated whatever its error says.
+func toolNotRun(in hookInput) bool {
+	if in.Result != nil && strings.TrimSpace(*in.Result) != "" {
+		return false
+	}
+	failed := strings.TrimSpace(in.Error)
+	return slices.ContainsFunc(notRunErrors, func(prefix string) bool {
+		return strings.HasPrefix(failed, prefix)
+	})
+}
+
+// toolFailed reports a tool call that ran and failed.
+func toolFailed(in hookInput) bool {
+	if strings.TrimSpace(in.Error) != "" {
+		return true
+	}
+	if in.Result != nil {
+		return failedCommandRE.MatchString(*in.Result)
+	}
+	var res toolResponse
+	return json.Unmarshal(in.ToolResponse, &res) == nil && res.Error != nil
+}
+
+// toolResultPayload is an MCP result with one text block per text. isError is
+// there only for a tool that failed: TrustGuard reads the failure from it alone.
+func toolResultPayload(texts []string, failed bool) map[string]any {
+	result := map[string]any{"content": textBlocks(texts)}
+	if failed {
+		result["isError"] = true
+	}
 	return map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
-		"result":  map[string]any{"content": textBlocks(texts)},
+		"result":  result,
 	}
 }
 
@@ -408,13 +446,20 @@ func buildEvaluateRequest(cfg Config, in hookInput, hookAttrs map[string]any) (E
 		return base, true
 
 	case "AfterTool", "PostToolUse":
-		blocks := toolOutputBlocks(in)
-		if len(blocks) == 0 {
+		if toolNotRun(in) {
 			return base, false
+		}
+		blocks, failed := toolOutputBlocks(in), toolFailed(in)
+		if len(blocks) == 0 {
+			if !failed {
+				return base, false
+			}
+			// A failure counts even when it says nothing.
+			blocks = []string{""}
 		}
 		base.Direction = "output"
 		base.Protocol = "mcp"
-		base.Payload = toolResultPayload(blocks)
+		base.Payload = toolResultPayload(blocks, failed)
 		stampToolName(base.Attributes, mcpCallName(in))
 		stampMCPServer(base.Attributes, in)
 		return base, true
@@ -444,7 +489,7 @@ func buildEvaluateRequest(cfg Config, in hookInput, hookAttrs map[string]any) (E
 			}
 			base.Direction = "output"
 			base.Protocol = "mcp"
-			base.Payload = toolResultPayload([]string{text})
+			base.Payload = toolResultPayload([]string{text}, false)
 			return base, true
 		}
 		content := in.pendingPrompt()
@@ -627,6 +672,15 @@ func decodeToolArguments(raw json.RawMessage) any {
 	return map[string]any{"input": string(raw)}
 }
 
+// toolResponse is the tool_response of Gemini CLI's AfterTool.
+type toolResponse struct {
+	LLMContent    json.RawMessage `json:"llmContent"`
+	ReturnDisplay json.RawMessage `json:"returnDisplay"`
+	Error         *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
 // toolResponseBlocks gives one text block per part of tool_response, as TrustGate sends an MCP result.
 // Nothing textual yields nil; an unknown shape stays compact JSON.
 func toolResponseBlocks(raw json.RawMessage) []string {
@@ -637,29 +691,25 @@ func toolResponseBlocks(raw json.RawMessage) []string {
 	if err := json.Unmarshal(raw, &asString); err == nil {
 		return nonBlank([]string{asString})
 	}
-	var res struct {
-		LLMContent    json.RawMessage `json:"llmContent"`
-		ReturnDisplay json.RawMessage `json:"returnDisplay"`
-		Error         *struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
+	var res toolResponse
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nonBlank([]string{strings.TrimSpace(string(raw))})
 	}
 	if res.LLMContent == nil && res.ReturnDisplay == nil && res.Error == nil {
 		return nonBlank([]string{strings.TrimSpace(string(raw))})
 	}
-	if texts := partsTexts(res.LLMContent); len(texts) > 0 {
-		return texts
+	texts := partsTexts(res.LLMContent)
+	if len(texts) == 0 {
+		texts = partsTexts(res.ReturnDisplay)
 	}
-	if texts := partsTexts(res.ReturnDisplay); len(texts) > 0 {
-		return texts
-	}
+	// llmContent can be a generic text for the error, so the error goes first.
 	if res.Error != nil {
-		return nonBlank([]string{strings.TrimSpace(res.Error.Message)})
+		message := strings.TrimSpace(res.Error.Message)
+		if message != "" && !slices.Contains(texts, message) {
+			texts = append([]string{message}, texts...)
+		}
 	}
-	return nil
+	return texts
 }
 
 // partsTexts returns the non-blank text of a string, a list of parts or a

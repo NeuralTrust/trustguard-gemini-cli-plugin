@@ -110,6 +110,22 @@ A tool result that holds a file (`read_file` on a PDF or an image) is evaluated
 twice: its text, and then the file, up to 6 MB and with at least 15 seconds to
 answer. A larger file follows `fail_mode`.
 
+### Failed tools
+
+The result of a tool that failed carries `"isError": true` next to its `content`,
+in every chunk of a large one. Controls that look for an agent without progress
+read the failure from there, not from the text.
+
+- Gemini CLI: `tool_response` has an `error`. A shell command that exits with a
+  code other than 0 has none, so it is not marked.
+- Antigravity: `error` has text, or `result` starts with
+  `Command exited with code N` and N is not 0. A call denied by a permission or a
+  hook did not run, so it is not sent.
+
+A failure is sent even without text; an empty result is not. Only `AfterTool` and
+`PostToolUse` mark it: with `PostToolUse` turned off, Antigravity's failures are
+still evaluated on `PreInvocation`, but do not count as failures.
+
 ### Large tool outputs
 
 A tool output over `max_content_bytes` is checked whole, in up to 16 overlapping

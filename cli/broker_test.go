@@ -263,7 +263,7 @@ func TestBrokerSocketOfAnotherUserIsIgnored(t *testing.T) {
 func TestBrokerAnswerAsLargeAsTheRequest(t *testing.T) {
 	text := strings.Repeat("some output ", 200_000)
 	want := strings.ReplaceAll(text, "output", "[MASK]")
-	masked, _ := json.Marshal(EvaluateResponse{Status: "transform", TransformedPayload: toolResultPayload([]string{want})})
+	masked, _ := json.Marshal(EvaluateResponse{Status: "transform", TransformedPayload: toolResultPayload([]string{want}, false)})
 	endpoint, _ := fakeBroker(t, `{"v":1,"ok":true,"status":200,"body":`+string(masked)+`}`)
 	cfg := brokerConfig(endpoint, "http://127.0.0.1:1", "")
 	cfg.MaxContentBytes = 4 << 20
