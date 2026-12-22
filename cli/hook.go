@@ -172,6 +172,7 @@ func runHook(stdin io.Reader, stdout io.Writer, configFor func(host string) Conf
 		return writeHookOutput(stdout, failModeOutput(configFor(in.Host), in, err))
 	}
 	cfg := configFor(in.Host)
+	stampPluginInfo(attrs, cfg)
 	// The host goes on without an answer when a hook runs out of time.
 	ctx, cancel := context.WithDeadline(context.Background(), start.Add(cfg.budget))
 	defer cancel()
@@ -1078,6 +1079,16 @@ func stampMCPServer(attrs map[string]any, in hookInput) {
 	}
 	tool[field] = value
 	attrs["tool"] = tool
+}
+
+// stampPluginInfo adds what the plugin itself knows to the hook's attributes:
+// its version and, only in CI, ci="true". A ci field in the event is dropped.
+func stampPluginInfo(attrs map[string]any, cfg Config) {
+	attrs["plugin_version"] = integrationVersion
+	delete(attrs, "ci")
+	if cfg.ci {
+		attrs["ci"] = "true"
+	}
 }
 
 // hookContentFields are the stdin fields that hold what an event is evaluated

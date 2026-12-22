@@ -139,3 +139,20 @@ func TestTransformActionDefaultsPerHost(t *testing.T) {
 		}
 	}
 }
+
+func TestCIVariable(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TRUSTGUARD_GEMINI_CLI_SYSTEM_CONFIG", filepath.Join(dir, "missing-system.json"))
+	t.Setenv("TRUSTGUARD_GEMINI_CLI_CONFIG", filepath.Join(dir, "missing-user.json"))
+	for value, want := range map[string]bool{
+		"true": true, "1": true, "TRUE": true, " true ": true,
+		"": false, "false": false, "0": false, "yes": false, "woodpecker": false,
+	} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("CI", value)
+			if got := loadConfig(hostGeminiCLI).ci; got != want {
+				t.Fatalf("CI=%q gives ci=%v, want %v", value, got, want)
+			}
+		})
+	}
+}

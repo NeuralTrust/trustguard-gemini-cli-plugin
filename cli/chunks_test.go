@@ -326,6 +326,9 @@ func TestChunkRequestsCarryTheirPosition(t *testing.T) {
 		if req.SessionID != "c" || event["conversationId"] != "c" || event["stepIdx"] != float64(3) || r.ContentLength > 4096 {
 			t.Errorf("got %d bytes, session %q, event %v", r.ContentLength, req.SessionID, event)
 		}
+		if event["plugin_version"] != integrationVersion || event["ci"] != "true" {
+			t.Errorf("a chunk lost what the plugin adds, got %v", event)
+		}
 		part, _ := event["chunk"].(map[string]any)
 		seen <- part
 		reply(w, EvaluateResponse{Status: "allow"})
@@ -333,6 +336,7 @@ func TestChunkRequestsCarryTheirPosition(t *testing.T) {
 	t.Cleanup(srv.Close)
 	cfg := testConfig(srv.URL)
 	cfg.MaxContentBytes = 2048
+	cfg.ci = true
 	postResult(t, cfg, numberedLines(300))
 	close(seen)
 	got := map[float64]bool{}

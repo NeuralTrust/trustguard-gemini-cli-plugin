@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1092,6 +1093,44 @@ func TestAntigravityMonitorIsSilent(t *testing.T) {
 				}
 				if !reflect.DeepEqual(out, hookOutput{Decision: tc.want}) {
 					t.Fatalf("got %+v, want only decision %q", out, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestPluginInfoAttributes(t *testing.T) {
+	hosts := []struct {
+		group, event string
+		input        func() map[string]any
+	}{
+		{"antigravity", "PreToolUse", antigravityToolCallInput},
+		{"gemini_cli", "", func() map[string]any {
+			return map[string]any{
+				"hook_event_name": "BeforeTool",
+				"tool_name":       "run_shell_command",
+				"tool_input":      map[string]any{"command": "ls"},
+				"cwd":             "/tmp/proj",
+			}
+		}},
+	}
+	for _, host := range hosts {
+		for ci, want := range map[bool]any{true: "true", false: nil} {
+			t.Run(fmt.Sprintf("%s ci=%v", host.group, ci), func(t *testing.T) {
+				srv, captured := stubGuard(t, EvaluateResponse{Status: "allow"})
+				cfg := testConfig(srv.URL)
+				cfg.ci = ci
+				input := host.input()
+				// The event cannot speak for the plugin.
+				input["ci"] = "maybe"
+				input["plugin_version"] = "9.9.9"
+				invokeHookEvent(t, cfg, host.event, input)
+				attrs := attr(t, captured, host.group)
+				if attrs["plugin_version"] != integrationVersion || attrs["ci"] != want {
+					t.Fatalf("got plugin_version=%v ci=%v, want %s and %v", attrs["plugin_version"], attrs["ci"], integrationVersion, want)
+				}
+				if attrs["cwd"] != "/tmp/proj" {
+					t.Fatalf("the event's own fields must stay, got %v", attrs)
 				}
 			})
 		}

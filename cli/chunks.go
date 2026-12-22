@@ -19,10 +19,12 @@ const (
 	chunkOverlap = 4 << 10
 )
 
-// chunkEventFields identify a hook event: Antigravity's fields, then Gemini CLI's.
+// chunkEventFields identify a hook event: Antigravity's fields, then Gemini CLI's,
+// then what the plugin adds.
 var chunkEventFields = []string{
 	"conversationId", "rootConversationId", "stepIdx", "invocationNum", "toolCall",
 	"hook_event_name", "timestamp", "tool_name", "mcp_context",
+	"plugin_version", "ci",
 }
 
 var errTooLarge = errors.New("too large to check whole")
