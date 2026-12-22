@@ -45,8 +45,13 @@ PY
 
 # A user install leaves the current directory alone.
 mkdir "$TEST_ROOT/empty"
-(cd "$TEST_ROOT/empty" && env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/only-user.json" python3 "$SCRIPT" --user --skip-smoke >/dev/null)
+(cd "$TEST_ROOT/empty" && env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/only-user.json" python3 "$SCRIPT" --user --skip-smoke >/dev/null 2>"$TEST_ROOT/only-user.err")
+[ ! -s "$TEST_ROOT/only-user.err" ] || fail "a user install warned: $(cat "$TEST_ROOT/only-user.err")"
 [ ! -e "$TEST_ROOT/empty/.agents" ] || fail "a user install wrote in the current directory"
+
+# Without a target the hooks go to the user file.
+(cd "$TEST_ROOT/empty" && env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/default.json" python3 "$SCRIPT" --skip-smoke >/dev/null)
+[ -f "$TEST_ROOT/default.json" ] || fail "an install without a target did not write the user file"
 
 WORK="$TEST_ROOT/project"
 env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/unused.json" python3 "$SCRIPT" --workspace "$WORK" --skip-smoke >/dev/null 2>"$TEST_ROOT/alone.err"
