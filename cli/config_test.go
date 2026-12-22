@@ -157,7 +157,7 @@ func TestCIVariable(t *testing.T) {
 	}
 }
 
-// Managed mode locks Antigravity's settings, but ci describes the machine.
+// Managed mode locks the settings, but ci describes the machine.
 func TestCIVariableInManagedMode(t *testing.T) {
 	system := filepath.Join(t.TempDir(), "system.json")
 	if err := os.WriteFile(system, []byte(`{"api_key":"tgk_managed"}`), 0o600); err != nil {

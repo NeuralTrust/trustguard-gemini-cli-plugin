@@ -120,7 +120,9 @@ read the failure from there, not from the text.
   code other than 0 has none, so it is not marked.
 - Antigravity: `error` has text, or `result` starts with
   `Command exited with code N` and N is not 0. A call denied by a permission or a
-  hook did not run, so it is not sent.
+  hook did not run, so `PostToolUse` does not send it. If its message is in the
+  transcript, the next `PreInvocation` checks it like any other tool error,
+  without `isError`.
 
 A failure is sent even without text; an empty result is not. Only `AfterTool` and
 `PostToolUse` mark it: with `PostToolUse` turned off, Antigravity's failures are
