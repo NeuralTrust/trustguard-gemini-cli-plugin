@@ -30,7 +30,7 @@ func TestEnvFillsConfig(t *testing.T) {
 	if cfg.APIKey != "tgk_env" || cfg.DataURL != "https://env.example" || cfg.FailMode != "closed" || cfg.TimeoutMS != 750 {
 		t.Fatalf("env not applied: %+v", cfg)
 	}
-	if cfg.TransformAction != "ask" || cfg.MaxContentBytes != defaultMaxContentBytes {
+	if cfg.TransformAction != "deny" || cfg.MaxContentBytes != defaultMaxContentBytes {
 		t.Fatalf("defaults not applied: %+v", cfg)
 	}
 }
@@ -42,7 +42,7 @@ func TestManagedModeLocksKeyFields(t *testing.T) {
 	if err := os.WriteFile(system, []byte(`{"api_key":"tgk_managed","data_url":"https://managed.example","fail_mode":"closed"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(user, []byte(`{"api_key":"tgk_user","data_url":"https://user.example","fail_mode":"open","timeout_ms":1234}`), 0o600); err != nil {
+	if err := os.WriteFile(user, []byte(`{"api_key":"tgk_user","data_url":"https://user.example","fail_mode":"open","timeout_ms":1234,"transform_action":"allow","events":{"BeforeAgent":false},"consumer_id":"me","report_notice":false}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -59,8 +59,11 @@ func TestManagedModeLocksKeyFields(t *testing.T) {
 	if cfg.APIKey != "tgk_managed" || cfg.DataURL != "https://managed.example" || cfg.FailMode != "closed" {
 		t.Fatalf("locked fields overridden: %+v", cfg)
 	}
-	if cfg.TimeoutMS != 1234 {
-		t.Fatalf("soft pref timeout_ms not applied, got %d", cfg.TimeoutMS)
+	if cfg.TimeoutMS != defaultTimeoutMS || cfg.TransformAction != "deny" || !cfg.eventEnabled("BeforeAgent") {
+		t.Fatalf("the user file changed how a rule is applied: %+v", cfg)
+	}
+	if cfg.ConsumerID != "me" || cfg.reportNotice() {
+		t.Fatalf("consumer_id and report_notice stay open: %+v", cfg)
 	}
 }
 
@@ -120,5 +123,19 @@ func TestManagedBrokerIsLocked(t *testing.T) {
 	}
 	if cfg.Broker != "auto" || cfg.BrokerEndpoint != "" || cfg.FailMode != "closed" {
 		t.Fatalf("locked broker fields overridden: broker %q endpoint %q fail_mode %q", cfg.Broker, cfg.BrokerEndpoint, cfg.FailMode)
+	}
+}
+
+func TestTransformActionDefaultsPerHost(t *testing.T) {
+	for _, tc := range []struct{ host, set, want string }{
+		{hostGeminiCLI, "", "deny"}, {hostGeminiCLI, "mask", "deny"},
+		{hostGeminiCLI, "ask", "ask"}, {hostGeminiCLI, "allow", "allow"},
+		{hostAntigravity, "", "ask"}, {hostAntigravity, "deny", "deny"},
+	} {
+		cfg := Config{TransformAction: tc.set}
+		cfg.applyDefaults(tc.host)
+		if cfg.TransformAction != tc.want {
+			t.Errorf("%s, %q: got %q, want %q", tc.host, tc.set, cfg.TransformAction, tc.want)
+		}
 	}
 }

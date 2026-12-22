@@ -159,8 +159,7 @@ func evaluateChunks(ctx context.Context, cfg Config, in hookInput, base Evaluate
 		merged = strongerVerdict(merged, v)
 	}
 	if noKey == len(chunks) {
-		logNoKey(in)
-		return passthrough(in)
+		return noKeyOutput(cfg, in)
 	}
 	if merged.permission != permissionDeny && failed != nil {
 		if closed {

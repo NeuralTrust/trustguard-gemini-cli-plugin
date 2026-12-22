@@ -22,19 +22,17 @@ Antigravity also reads `antigravity.json` in the same folder, over `gemini-cli.j
 it needs only what differs, such as the key of its own integration.
 
 If it exists and contains an `api_key`, setup is already done by IT. Tell the
-user their org firewall is managed — they cannot (and should not) override
-`api_key`, `data_url` or `fail_mode`. Skip to step 4 (verify). Soft prefs such
-as `transform_action` or `timeout_ms` can, for Gemini CLI, still live in `~/.trustguard/gemini-cli.json`.
+user their org firewall is managed. Skip to step 4 (verify). Only
+`report_notice` and `consumer_id` can still be set in `~/.trustguard/gemini-cli.json`.
 
 Also check whether IT deployed the hooks through the Gemini CLI system settings
 file (`/etc/gemini-cli/settings.json` or the macOS/Windows equivalent). If so,
-`/hooks panel` in the CLI lists the TrustGuard hooks and they cannot be disabled.
+`/hooks panel` in the CLI lists the TrustGuard hooks.
 
 ## 2. Install the binary (if needed)
 
 This is usually automatic: the bootstrap downloads the pinned release into
-`~/.trustguard/bin` (SHA-256 verified) on the first event and evaluates from
-the next one on. Check whether a binary is already available:
+`~/.trustguard/bin` (SHA-256 verified) on the first event. Check whether a binary is already available:
 
 ```bash
 trustguard-gemini-cli version || ls ~/.trustguard/bin/
@@ -90,10 +88,11 @@ Expected: `{"decision":"deny","reason":"TrustGuard blocked this action"}`.
 
 ## Notes
 
-- A TrustGuard `ask` verdict (a gate, or DLP with `transform_action: "ask"`)
-  becomes Gemini CLI's own confirmation prompt, so the developer sees the
-  reason and decides. Set `transform_action: "deny"` in enterprise if DLP
-  findings must stop the tool call without asking.
+- A rule that masks blocks the prompt or tool call and withholds the result:
+  the hooks cannot rewrite them. `transform_action: "ask"` or `"allow"` changes
+  that; see the README.
+- With `fail_mode: "closed"`, an event is also denied when there is no API key
+  or the binary is not installed yet.
 - Attribution sends the signed-in Google account
   (`~/.gemini/google_accounts.json`) as `attributes.user.email`. `consumer_id`
   is only sent when set via `TRUSTGUARD_CONSUMER_ID` or config.

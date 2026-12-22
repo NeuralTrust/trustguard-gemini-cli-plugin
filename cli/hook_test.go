@@ -14,7 +14,13 @@ import (
 
 func testConfig(url string) Config {
 	cfg := Config{DataURL: url, APIKey: "tgk_test", ConsumerID: "gemini:test", Broker: "off"}
-	cfg.applyDefaults()
+	cfg.applyDefaults(hostGeminiCLI)
+	return cfg
+}
+
+func antigravityConfig(url string) Config {
+	cfg := Config{DataURL: url, APIKey: "tgk_test", ConsumerID: "gemini:test", Broker: "off"}
+	cfg.applyDefaults(hostAntigravity)
 	return cfg
 }
 
@@ -230,9 +236,9 @@ func TestMCPBeforeToolUsesServerToolName(t *testing.T) {
 	if params["arguments"].(map[string]any)["q"] != "auth" {
 		t.Fatalf("expected arguments forwarded, got %v", params["arguments"])
 	}
-	attrs := (*captured)["attributes"].(map[string]any)
-	if _, ok := attrs["tool"]; ok {
-		t.Fatalf("MCP tools/call must not stamp attributes.tool, got %v", attrs)
+	tool := attr(t, captured, "tool")
+	if len(tool) != 1 || tool["server_url"] != "https://fixture.invalid/mcp" {
+		t.Fatalf("want only the server's address, without its query, got %v", tool)
 	}
 	ctx := attr(t, captured, "gemini_cli")["mcp_context"].(map[string]any)
 	if len(ctx) != 2 || ctx["server_name"] != "linear" || ctx["tool_name"] != "search_threads" {
@@ -240,7 +246,7 @@ func TestMCPBeforeToolUsesServerToolName(t *testing.T) {
 	}
 
 	if attr(t, captured, "mcp")["server"] != "linear" {
-		t.Fatalf("expected attributes.mcp.server=linear, got %v", attrs)
+		t.Fatalf("expected attributes.mcp.server=linear, got %v", (*captured)["attributes"])
 	}
 }
 
@@ -484,7 +490,7 @@ func TestAfterToolEmptyResponseSkipsEvaluate(t *testing.T) {
 func TestMissingAPIKeyAllows(t *testing.T) {
 	// No key and no TrustSensor broker on the device.
 	cfg := Config{BrokerEndpoint: filepath.Join(t.TempDir(), "broker.sock")}
-	cfg.applyDefaults()
+	cfg.applyDefaults(hostGeminiCLI)
 	out := invokeHook(t, cfg, map[string]any{
 		"hook_event_name": "BeforeAgent",
 		"prompt":          "hello",
@@ -562,7 +568,7 @@ func TestConsumerIDOmittedWithoutConfig(t *testing.T) {
 
 func TestAntigravityPreToolUseDeniesShell(t *testing.T) {
 	srv, captured := stubGuard(t, blockResponse("shell", "command-guard"))
-	out := invokeHookEvent(t, testConfig(srv.URL), "PreToolUse", map[string]any{
+	out := invokeHookEvent(t, antigravityConfig(srv.URL), "PreToolUse", map[string]any{
 		"conversationId": "conv_1",
 		"workspacePaths": []string{"/tmp/proj"},
 		"modelName":      "gemini-2.5-pro",
@@ -633,7 +639,7 @@ func TestEvaluateKeepsContentOutOfHookAttributes(t *testing.T) {
 
 func TestAntigravityPreToolUseAllows(t *testing.T) {
 	srv, _ := stubGuard(t, EvaluateResponse{Status: "allow"})
-	out := invokeHookEvent(t, testConfig(srv.URL), "PreToolUse", map[string]any{
+	out := invokeHookEvent(t, antigravityConfig(srv.URL), "PreToolUse", map[string]any{
 		"conversationId": "conv_1",
 		"toolCall": map[string]any{
 			"name": "read_file",
@@ -655,7 +661,7 @@ func TestAntigravityPreToolUseForceAsk(t *testing.T) {
 			Outcome: &FindingOutcome{Action: "ask"},
 		}},
 	})
-	out := invokeHookEvent(t, testConfig(srv.URL), "PreToolUse", map[string]any{
+	out := invokeHookEvent(t, antigravityConfig(srv.URL), "PreToolUse", map[string]any{
 		"conversationId": "conv_1",
 		"toolCall": map[string]any{
 			"name": "run_command",
@@ -676,7 +682,7 @@ func TestAntigravityPreToolUseTransformAsksOnOriginalCommand(t *testing.T) {
 		Status:             "transform",
 		TransformedPayload: map[string]any{"input": "echo redacted"},
 	})
-	raw := invokeHookEventRaw(t, testConfig(srv.URL), "PreToolUse", map[string]any{
+	raw := invokeHookEventRaw(t, antigravityConfig(srv.URL), "PreToolUse", map[string]any{
 		"conversationId": "conv_1",
 		"toolCall": map[string]any{
 			"name": "run_command",
@@ -706,7 +712,7 @@ func TestAntigravityPreToolUseMCPTransformAsksOnOriginalCommand(t *testing.T) {
 			},
 		},
 	})
-	raw := invokeHookEventRaw(t, testConfig(srv.URL), "PreToolUse", map[string]any{
+	raw := invokeHookEventRaw(t, antigravityConfig(srv.URL), "PreToolUse", map[string]any{
 		"conversationId": "conv_1",
 		"toolCall": map[string]any{
 			"name": "run_command",
@@ -723,7 +729,7 @@ func TestAntigravityPreToolUseMCPTransformAsksOnOriginalCommand(t *testing.T) {
 
 func TestAntigravityPostToolUseBeforeResultsIsTelemetry(t *testing.T) {
 	srv, captured := stubGuard(t, blockResponse("secret", "dlp"))
-	out := invokeHookEvent(t, testConfig(srv.URL), "PostToolUse", map[string]any{
+	out := invokeHookEvent(t, antigravityConfig(srv.URL), "PostToolUse", map[string]any{
 		"conversationId": "conv_1",
 		"toolCall": map[string]any{
 			"name": "run_command",
@@ -744,7 +750,7 @@ func TestAntigravityPreInvocationSendsPrompt(t *testing.T) {
 	path := writeTranscript(t, ""+
 		`{"type":"USER_INPUT","content":"<USER_REQUEST>delete the database</USER_REQUEST>"}`+"\n")
 	n := 0
-	out := invokeHookEvent(t, testConfig(srv.URL), "PreInvocation", map[string]any{
+	out := invokeHookEvent(t, antigravityConfig(srv.URL), "PreInvocation", map[string]any{
 		"conversationId": "conv_1",
 		"modelName":      "gemini-2.5-pro",
 		"invocationNum":  n,
@@ -770,7 +776,7 @@ func TestAntigravityPreInvocationSkipsRepeat(t *testing.T) {
 	path := writeTranscript(t, ""+
 		`{"type":"USER_INPUT","content":"<USER_REQUEST>hello</USER_REQUEST>"}`+"\n"+
 		`{"type":"PLANNER_RESPONSE","text":"hi"}`+"\n")
-	out := invokeHookEvent(t, testConfig(srv.URL), "PreInvocation", map[string]any{
+	out := invokeHookEvent(t, antigravityConfig(srv.URL), "PreInvocation", map[string]any{
 		"conversationId": "conv_1",
 		"transcriptPath": path,
 	})
@@ -784,7 +790,7 @@ func TestAntigravityPostInvocationSendsReply(t *testing.T) {
 	path := writeTranscript(t, ""+
 		`{"type":"USER_INPUT","content":"<USER_REQUEST>hello</USER_REQUEST>"}`+"\n"+
 		`{"type":"PLANNER_RESPONSE","text":"the secret is 42"}`+"\n")
-	cfg := testConfig(srv.URL)
+	cfg := antigravityConfig(srv.URL)
 	cfg.PromptEnforcement = "inject_terminate"
 	out := invokeHookEvent(t, cfg, "PostInvocation", map[string]any{
 		"conversationId": "conv_1",
@@ -810,7 +816,7 @@ const agyTranscript = `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INP
 
 func TestAntigravityPromptHasNoJSONEscapes(t *testing.T) {
 	srv, captured := stubGuard(t, EvaluateResponse{Status: "allow"})
-	invokeHookEvent(t, testConfig(srv.URL), "PreInvocation", map[string]any{
+	invokeHookEvent(t, antigravityConfig(srv.URL), "PreInvocation", map[string]any{
 		"conversationId": "conv_1",
 		"transcriptPath": writeTranscript(t, `{"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>\nRun ls\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>"}`+"\n"),
 	})
@@ -822,7 +828,7 @@ func TestAntigravityPromptHasNoJSONEscapes(t *testing.T) {
 
 func TestAntigravityPreInvocationInjectsDetector(t *testing.T) {
 	srv, _ := stubGuard(t, blockResponse("jailbreak", "rt-prompt-guard"))
-	cfg := testConfig(srv.URL)
+	cfg := antigravityConfig(srv.URL)
 	cfg.PromptEnforcement = "inject"
 	out := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{
 		"conversationId": "conv_1",
@@ -841,7 +847,7 @@ func TestAntigravityPostInvocationSkipsToolOnlyResponse(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(EvaluateResponse{Status: "allow"})
 	}))
 	t.Cleanup(srv.Close)
-	invokeHookEvent(t, testConfig(srv.URL), "PostInvocation", map[string]any{
+	invokeHookEvent(t, antigravityConfig(srv.URL), "PostInvocation", map[string]any{
 		"conversationId": "conv_1",
 		"transcriptPath": writeTranscript(t, agyTranscript),
 	})
@@ -852,7 +858,7 @@ func TestAntigravityPostInvocationSkipsToolOnlyResponse(t *testing.T) {
 
 func TestAntigravityPreInvocationSendsToolOutput(t *testing.T) {
 	srv, captured := stubGuard(t, EvaluateResponse{Status: "allow"})
-	out := invokeHookEvent(t, testConfig(srv.URL), "PreInvocation", map[string]any{
+	out := invokeHookEvent(t, antigravityConfig(srv.URL), "PreInvocation", map[string]any{
 		"conversationId": "conv_1",
 		"invocationNum":  1,
 		"transcriptPath": writeTranscript(t, agyTranscript),
@@ -873,7 +879,7 @@ func TestAntigravityPreInvocationSendsToolOutput(t *testing.T) {
 
 func TestAntigravityPreInvocationFlagsToolOutput(t *testing.T) {
 	srv, _ := stubGuard(t, blockResponse("prompt_injection", "rt-prompt-guard"))
-	cfg := testConfig(srv.URL)
+	cfg := antigravityConfig(srv.URL)
 	cfg.PromptEnforcement = promptEnforcementInject
 	out := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{
 		"conversationId": "conv_1",
@@ -891,7 +897,7 @@ func TestAntigravityTransformAllowAsksInsteadOfRewriting(t *testing.T) {
 		Status:             "transform",
 		TransformedPayload: map[string]any{"input": "rm -rf ~"},
 	})
-	cfg := testConfig(srv.URL)
+	cfg := antigravityConfig(srv.URL)
 	cfg.TransformAction = "allow"
 	raw := invokeHookEventRaw(t, cfg, "PreToolUse", map[string]any{
 		"conversationId": "conv_1",
@@ -909,7 +915,7 @@ func TestAntigravityTransformAllowAsksInsteadOfRewriting(t *testing.T) {
 
 func TestAntigravityTransformAllowWithoutRewriteAllows(t *testing.T) {
 	srv, _ := stubGuard(t, EvaluateResponse{Status: "transform"})
-	cfg := testConfig(srv.URL)
+	cfg := antigravityConfig(srv.URL)
 	cfg.TransformAction = "allow"
 	raw := invokeHookEventRaw(t, cfg, "PreToolUse", map[string]any{
 		"conversationId": "conv_1",
@@ -934,7 +940,7 @@ func writeTranscript(t *testing.T, body string) string {
 
 func TestAntigravityStopIsTelemetry(t *testing.T) {
 	srv, captured := stubGuard(t, EvaluateResponse{Status: "allow"})
-	out := invokeHookEvent(t, testConfig(srv.URL), "Stop", map[string]any{
+	out := invokeHookEvent(t, antigravityConfig(srv.URL), "Stop", map[string]any{
 		"conversationId":    "conv_1",
 		"terminationReason": "completed",
 	})
@@ -951,7 +957,7 @@ func TestAntigravityFailOpenAllowsPreToolUse(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(srv.Close)
-	out := invokeHookEvent(t, testConfig(srv.URL), "PreToolUse", map[string]any{
+	out := invokeHookEvent(t, antigravityConfig(srv.URL), "PreToolUse", map[string]any{
 		"conversationId": "conv_1",
 		"toolCall": map[string]any{
 			"name": "run_command",
@@ -968,7 +974,7 @@ func TestAntigravityFailClosedDeniesPreToolUse(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(srv.Close)
-	cfg := testConfig(srv.URL)
+	cfg := antigravityConfig(srv.URL)
 	cfg.FailMode = "closed"
 	denied := invokeHookEvent(t, cfg, "PreToolUse", map[string]any{
 		"conversationId": "conv_1",
@@ -1008,7 +1014,7 @@ func TestAntigravityAttributesCarryEventMetadataOnly(t *testing.T) {
 			input["modelName"] = "gemini-3.6-flash-medium"
 			input["lastUserInput"] = content
 			srv, captured := stubGuard(t, EvaluateResponse{Status: "allow"})
-			_ = invokeHookEvent(t, testConfig(srv.URL), event, input)
+			_ = invokeHookEvent(t, antigravityConfig(srv.URL), event, input)
 
 			attrs, err := json.Marshal((*captured)["attributes"])
 			if err != nil {

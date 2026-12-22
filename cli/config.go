@@ -2,18 +2,21 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
 // Config drives the hook runtime. Values resolve as env > user file > managed
-// file > default — except in managed mode (see loadConfig), where the org key
-// and its data-plane URL cannot be overridden by the developer.
+// file > default — except in managed mode (see loadConfig), where the developer
+// can only set report_notice and consumer_id.
 type Config struct {
 	// DataURL is the TrustGuard data-plane base URL (serves /v1/evaluate).
 	DataURL string `json:"data_url"`
@@ -25,8 +28,9 @@ type Config struct {
 	// "open" allows, "closed" denies.
 	FailMode string `json:"fail_mode"`
 	// TransformAction maps a `transform` verdict (DLP found PII/secrets; hooks
-	// cannot rewrite content): "ask" (default), "deny" or "allow". Gemini CLI
-	// honours decision "ask" on BeforeTool, so the developer confirms.
+	// cannot rewrite a prompt or a tool call): "deny", "ask" or "allow". The
+	// default is "deny" for Gemini CLI. For Antigravity it is "ask", which there
+	// blocks the prompt, confirms the tool call and masks the result.
 	TransformAction string `json:"transform_action"`
 	// ReportNotice attaches a user-visible warning when findings are report-only.
 	ReportNotice *bool `json:"report_notice"`
@@ -65,7 +69,6 @@ type Config struct {
 const (
 	defaultDataURL         = "http://localhost:8081"
 	defaultFailMode        = "open"
-	defaultTransformAction = "ask"
 	defaultTimeoutMS       = 5000
 	defaultMaxContentBytes = 256 * 1024
 	// defaultBudget leaves the hook 5 s of the host's 30 to start and answer.
@@ -124,11 +127,25 @@ func userConfigPaths(host string) []string {
 	return configFiles(filepath.Join(home, ".trustguard"), host)
 }
 
-// systemConfigPaths is the managed (MDM-deployed) config location.
+// systemConfigPaths is where the managed config is read from. The environment
+// names another file only on a machine without a managed one.
 func systemConfigPaths(host string) []string {
-	if p := os.Getenv("TRUSTGUARD_GEMINI_CLI_SYSTEM_CONFIG"); p != "" {
-		return []string{p}
+	paths := managedConfigPaths(host)
+	p := os.Getenv("TRUSTGUARD_GEMINI_CLI_SYSTEM_CONFIG")
+	if p == "" || slices.ContainsFunc(paths, fileExists) {
+		return paths
 	}
+	return []string{p}
+}
+
+// fileExists also reports a file that cannot be looked at.
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// managedConfigPaths is the managed (MDM-deployed) config location.
+func managedConfigPaths(host string) []string {
 	switch runtime.GOOS {
 	case "darwin":
 		return configFiles("/Library/Application Support/TrustGuard", host)
@@ -146,23 +163,27 @@ func systemConfigPaths(host string) []string {
 // loadConfig layers configuration for two deployment modes:
 //
 //   - Managed (enterprise): the MDM system file carries an api_key or a
-//     broker setting. The key, its data_url, fail_mode and the broker
-//     settings are locked — user file and env cannot replace them. Soft prefs
-//     (timeout, transform_action, events, consumer_id) still layer normally
-//     for Gemini CLI. Antigravity keeps only report_notice and consumer_id
-//     open: the rest decide how a rule is applied.
+//     broker setting. Everything that decides how a rule is applied comes from
+//     that file; the user file and env only set report_notice and consumer_id.
 //   - Local / BYO: no managed key. User file then env win, as before.
 func loadConfig(host string) Config {
 	cfg := readConfigFiles(systemConfigPaths(host))
 	managed := cfg
 	applyOverlay(&cfg, readConfigFiles(userConfigPaths(host)))
 	applyEnv(&cfg)
-	if cfg.managed && host == hostAntigravity {
+	if cfg.managed {
 		managed.ReportNotice, managed.ConsumerID = cfg.ReportNotice, cfg.ConsumerID
 		cfg = managed
 	}
-	cfg.applyDefaults()
+	cfg.applyDefaults(host)
 	return cfg
+}
+
+func defaultTransformAction(host string) string {
+	if host == hostAntigravity {
+		return "ask"
+	}
+	return "deny"
 }
 
 func applyOverlay(cfg *Config, overlay Config) {
@@ -236,7 +257,7 @@ func applyEnv(cfg *Config) {
 	}
 }
 
-func (c *Config) applyDefaults() {
+func (c *Config) applyDefaults(host string) {
 	if c.DataURL == "" {
 		c.DataURL = defaultDataURL
 	}
@@ -249,7 +270,7 @@ func (c *Config) applyDefaults() {
 	switch c.TransformAction {
 	case "ask", "deny", "allow":
 	default:
-		c.TransformAction = defaultTransformAction
+		c.TransformAction = defaultTransformAction(host)
 	}
 	if c.TimeoutMS <= 0 {
 		c.TimeoutMS = defaultTimeoutMS

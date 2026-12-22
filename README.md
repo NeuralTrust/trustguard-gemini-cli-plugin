@@ -18,7 +18,8 @@ gemini extensions install https://github.com/NeuralTrust/trustguard-gemini-cli-p
 
 Gemini CLI asks for consent because the extension ships hooks. On the first
 event the bootstrap downloads the pinned release binary into `~/.trustguard/bin`
-(SHA-256 verified) and evaluates from the next event on. Then write
+(SHA-256 verified) and waits up to 12 seconds for it, so the first prompt is
+evaluated too. If it is not ready by then, `fail_mode` applies. Then write
 `~/.trustguard/gemini-cli.json`:
 
 ```json
@@ -46,10 +47,10 @@ build instead.
    - Linux: `/etc/gemini-cli/settings.json`
    - Windows: `C:\ProgramData\gemini-cli\settings.json`
 
-System settings override user and workspace settings, so developers cannot
-remove the hooks or set `hooksConfig.enabled` to false. With a managed
-`api_key` (or `broker`) present, `api_key`, `data_url`, `fail_mode` and
-`broker` cannot be overridden from the user file or the environment either.
+System settings override user and workspace settings. With a managed `api_key`
+(or `broker`) present, the managed file decides everything about how a rule is
+applied: the user file and the environment can only set `report_notice` and
+`consumer_id`.
 
 ### With the TrustSensor endpoint agent
 
@@ -64,7 +65,7 @@ no `tgk_…` key.
 | The broker | The hook |
 | --- | --- |
 | Serves the hook | Uses TrustGuard's answer; a TrustGuard error applies `fail_mode` |
-| Is absent, or answers `not_configured` | Evaluates with `api_key` as before; without one, allows |
+| Is absent, or answers `not_configured` | Evaluates with `api_key` as before; without one, `fail_mode` applies (Antigravity allows) |
 | Answers `unavailable` | Applies `fail_mode` (it does not fall back to the key) |
 
 The hook uses the socket only if root owns it and its directory; on Windows,
@@ -79,13 +80,33 @@ TrustSensor `docs/broker.md`.
 | Gemini CLI event | TrustGuard protocol | Direction | Notes |
 |---|---|---|---|
 | `BeforeAgent` | `llm` | input | Block with `decision: "deny"`; report-only findings are appended to the prompt as context |
-| `BeforeTool` (`run_shell_command`) | `mcp` tools/call | input | `params.name` is `run_shell_command`, `params.arguments.command` the command. Deny with `decision: "deny"`. Gate `ask` and DLP `transform` (default `transform_action: "ask"`) become Gemini CLI's own confirmation prompt with the reason |
-| `BeforeTool` (MCP and other built-in tools) | `mcp` tools/call | input | `params.name` is the server's tool name from `mcp_context`; `attributes.mcp.server` names the server |
+| `BeforeTool` (`run_shell_command`) | `mcp` tools/call | input | `params.name` is `run_shell_command`, `params.arguments.command` the command. Deny with `decision: "deny"` |
+| `BeforeTool` (MCP and other built-in tools) | `mcp` tools/call | input | `params.name` is the server's tool name from `mcp_context`; `attributes.mcp.server` names the server, and `attributes.tool.server_url` is its address without user, password, query or fragment (`server_transport: "stdio"` for a local one) |
+| `AfterTool` | `mcp` result | output | Detector `block` replaces the tool result with the reason; gate `ask` is ignored |
+| `AfterTool` (a PDF, an image or another file the model reads as such) | `llm` with `attachments` | input | A second evaluation, with the file's name and content. A block withholds the result |
 
 Shell commands go as `tools/call` like every other tool, as in the Claude Code
 plugin: sent as plain `all` input, TrustGuard would score them as user prompts
 (jailbreak, toxicity, moderation) instead of tool arguments.
-| `AfterTool` | `mcp` result | output | Detector `block` replaces the tool result with the reason; gate `ask` is ignored |
+
+### Masking rules
+
+The hooks cannot rewrite a prompt or a tool call, so `transform_action` says
+what a rule that masks does in Gemini CLI:
+
+| `transform_action` | Prompt | Tool call | Tool result |
+|---|---|---|---|
+| `deny` (default) | Blocked | Blocked | Withheld |
+| `ask` | Continues with a warning | Gemini CLI's own confirmation, which needs an interactive session | Withheld |
+| `allow` | Continues with a warning | Runs with a warning | Reaches the model |
+
+Versions up to 0.1.8 default to `ask`.
+
+### Files
+
+A tool result that holds a file (`read_file` on a PDF or an image) is evaluated
+twice: its text, and then the file, up to 6 MB and with at least 15 seconds to
+answer. A larger file follows `fail_mode`.
 
 ### Large tool outputs
 
@@ -211,9 +232,9 @@ environment variables winning unless MDM managed mode locks the field:
 | Field | Env | Default | Meaning |
 |---|---|---|---|
 | `data_url` | `TRUSTGUARD_DATA_URL` | `http://localhost:8081` | TrustGuard data-plane base URL |
-| `api_key` | `TRUSTGUARD_API_KEY` | — | Collector API key (`tgk_…`). Without it, and without a TrustSensor broker serving the hook, every event is allowed |
-| `fail_mode` | `TRUSTGUARD_FAIL_MODE` | `open` | `open` allows, `closed` denies when TrustGuard is unreachable |
-| `transform_action` | `TRUSTGUARD_TRANSFORM_ACTION` | `ask` | What a DLP `transform` verdict does on `BeforeTool`: `ask`, `deny` or `allow` |
+| `api_key` | `TRUSTGUARD_API_KEY` | — | Collector API key (`tgk_…`). Without it, and without a TrustSensor broker serving the hook, `fail_mode` applies (Antigravity allows) |
+| `fail_mode` | `TRUSTGUARD_FAIL_MODE` | `open` | `open` allows, `closed` denies when an event cannot be evaluated |
+| `transform_action` | `TRUSTGUARD_TRANSFORM_ACTION` | `deny` (Antigravity: `ask`) | What a rule that masks does: `deny`, `ask` or `allow`. See [Masking rules](#masking-rules) and [Antigravity](#antigravity) |
 | `report_notice` | — | `true` | Show report-only findings to the developer |
 | `timeout_ms` | `TRUSTGUARD_TIMEOUT_MS` | `5000` | Per-call evaluate timeout |
 | `max_content_bytes` | — | `262144` | Tool result bytes sent to the guard in one request. Larger outputs go in [chunks](#large-tool-outputs) |
@@ -249,9 +270,10 @@ PowerShell on Windows, and a hook has one `command` for every platform. Node is
 the one launcher both shells can run, and Gemini CLI itself needs it, so
 `hooks/hooks.json` runs `node "${extensionPath}/hooks/trustguard-hook.js"`.
 The bootstrap prefers a binary on the PATH, then `~/.trustguard/bin`, and only
-then downloads the pinned release. Every bootstrap failure answers `{}` with
-exit code 0, which Gemini CLI reads as allow, so a broken install never locks
-the developer out.
+then downloads the pinned release. When it cannot run the binary it follows
+`fail_mode`: `open`, the default, answers `{}` with exit code 0, which Gemini CLI
+reads as allow, and `closed` denies with the reason. Antigravity's events are
+always allowed.
 
 ## Releasing the binary
 
