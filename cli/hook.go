@@ -705,7 +705,8 @@ func toolResponseBlocks(raw json.RawMessage) []string {
 	// llmContent can be a generic text for the error, so the error goes first.
 	if res.Error != nil {
 		message := strings.TrimSpace(res.Error.Message)
-		if message != "" && !slices.Contains(texts, message) {
+		same := func(text string) bool { return strings.TrimSpace(text) == message }
+		if message != "" && !slices.ContainsFunc(texts, same) {
 			texts = append([]string{message}, texts...)
 		}
 	}
