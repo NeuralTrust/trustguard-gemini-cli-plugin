@@ -13,16 +13,16 @@
 // The VERSION and SHA256 table are updated per release.
 'use strict';
 
-const VERSION = '0.1.7';
+const VERSION = '0.1.8';
 
 // Per-platform SHA-256 of the release binaries (filled per release).
 const SHA256 = {
-  darwin_amd64: '8a2871c525167188fff72a73d1886fa3b694dd96219d6be8284482ab145e0a3b',
-  darwin_arm64: '5ddefa35f52606265cf9e3bafdd508d7202f7fdc36aa27d2b4428839c1ff6dbb',
-  linux_amd64: '8ce951ca22167b8bbcd2de6c47158f0219d549e9526c781487117b9ff2b565f1',
-  linux_arm64: 'bb55dd90b0192b10c673d383f1706cbf88414d6d433bb78d6327199b1f5cd0cb',
-  windows_amd64: '2c99a8db6daf74fb7a1ba88dccae56f838faa3d59e08fbf58480e37112b2b8d5',
-  windows_arm64: '3e73852f1ed1923201ea5883c110614d15ce381f845d85d5cec5771c9409b027',
+  darwin_amd64: 'ff0c9d7880d8fecd939f9b1ad94cf4fd857708aee73c66babc35e5260c70a9d2',
+  darwin_arm64: '0102e93269baeb3da2884817454aa033485d08e3e030bdb4c18f0b92edf10ffd',
+  linux_amd64: '38f04b3581643958338893f6eec497aef6c8953c25ab7f5099ae7c05e53c7d46',
+  linux_arm64: 'aee69e37606e6f1d4df8a78f1210d8d12b2395c67dd1615f4ded781d779d242b',
+  windows_amd64: '245c92a8c92987241d6ae2837c471b0239aac84a95c4baa77f5e1fa66b926f8c',
+  windows_arm64: 'a859f5aaa59462c3e73338d81ed2411949adb75ed08ae28cbf88092771788628',
 };
 
 const fs = require('node:fs');
