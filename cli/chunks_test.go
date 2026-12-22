@@ -347,3 +347,101 @@ func TestChunkRequestsCarryTheirPosition(t *testing.T) {
 		t.Fatalf("got positions %v", got)
 	}
 }
+
+func TestChunksKeepTheReasonOfABlock(t *testing.T) {
+	cfg, calls := chunkGuard(t, 1024, func(text string, w http.ResponseWriter) {
+		if !strings.Contains(text, chunkSecret) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		blockAnswer(text, w)
+	})
+	cfg.FailMode = "closed"
+	out := postResult(t, cfg, chunkSecret+numberedLines(400))
+	if !withheld(out) || !strings.Contains(*out.OverwriteResult, "secret") {
+		t.Fatalf("got %+v", out)
+	}
+	if calls.Load() > chunkParallel+1 {
+		t.Fatal("a block must stop the chunks that have not started")
+	}
+}
+
+func TestChunksWithholdAMaskTheyCannotRead(t *testing.T) {
+	cfg, _ := chunkGuard(t, 1024, func(text string, w http.ResponseWriter) {
+		if strings.Contains(text, chunkSecret) {
+			reply(w, EvaluateResponse{Status: "transform"})
+			return
+		}
+		reply(w, EvaluateResponse{Status: "allow"})
+	})
+	if out := postResult(t, cfg, numberedLines(100)+chunkSecret); !withheld(out) {
+		t.Fatalf("got %+v", out)
+	}
+}
+
+func TestChunksStopTheTurnWhenOneAsks(t *testing.T) {
+	cfg, _ := chunkGuard(t, 1024, func(text string, w http.ResponseWriter) {
+		if strings.HasPrefix(text, "line 00000") {
+			reply(w, EvaluateResponse{Status: "ask"})
+			return
+		}
+		maskAnswer(text, w)
+	})
+	cfg.TransformAction = "allow"
+	step, _ := json.Marshal(map[string]any{"type": "GENERIC", "content": "", "error": numberedLines(100) + chunkSecret})
+	out := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{
+		"conversationId": "c", "rootConversationId": "c", "invocationNum": 1,
+		"transcriptPath": writeTranscript(t, toolCallStep+string(step)+"\n"),
+	})
+	if out.TerminationBehavior != "terminate" {
+		t.Fatalf("got %+v", out)
+	}
+}
+
+func TestChunksWithoutAKeyPassThrough(t *testing.T) {
+	cfg, calls := chunkGuard(t, 1024, blockAnswer)
+	cfg.APIKey, cfg.FailMode = "", "closed"
+	if out := postResult(t, cfg, numberedLines(100)); out.OverwriteResult != nil || calls.Load() != 0 {
+		t.Fatalf("got %+v after %d calls", out, calls.Load())
+	}
+}
+
+func TestChunksRunAFewAtATimeWithinTimeout(t *testing.T) {
+	var running, most atomic.Int32
+	cfg, _ := chunkGuard(t, 1024, func(_ string, w http.ResponseWriter) {
+		most.Store(max(most.Load(), running.Add(1)))
+		time.Sleep(50 * time.Millisecond)
+		running.Add(-1)
+		reply(w, EvaluateResponse{Status: "allow"})
+	})
+	postResult(t, cfg, numberedLines(400))
+	if n := most.Load(); n < 2 || n > chunkParallel {
+		t.Errorf("%d chunks at a time", n)
+	}
+	cfg.TimeoutMS, cfg.FailMode = 10, "closed"
+	if out := postResult(t, cfg, numberedLines(400)); !withheld(out) {
+		t.Errorf("timeout_ms must bound each chunk, got %+v", out)
+	}
+}
+
+func TestAnswerOverTheLimitIsAFailure(t *testing.T) {
+	cfg, _ := chunkGuard(t, 1024, func(_ string, w http.ResponseWriter) {
+		_, _ = w.Write([]byte(`{"status":"allow"}` + strings.Repeat(" ", 2<<20)))
+	})
+	cfg.FailMode = "closed"
+	if out := postResult(t, cfg, "short"); !withheld(out) {
+		t.Fatalf("got %+v", out)
+	}
+}
+
+func TestLongConversationIsNotCutOutput(t *testing.T) {
+	old, _ := json.Marshal(map[string]any{"type": "GENERIC", "content": strings.Repeat("x", transcriptTailBytes)})
+	cfg, _ := chunkGuard(t, 2048, blockAnswer)
+	cfg.FailMode = "closed"
+	out := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{
+		"conversationId": "c", "rootConversationId": "c", "invocationNum": 1,
+		"transcriptPath": writeTranscript(t, string(old)+"\n"+toolCallStep+failedStep),
+	})
+	if out.TerminationBehavior != "" {
+		t.Fatalf("got %+v", out)
+	}
+}
