@@ -4,7 +4,9 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeBroker serves answer to every request on a socket in a private
@@ -254,5 +257,103 @@ func TestBrokerSocketOfAnotherUserIsIgnored(t *testing.T) {
 	invokeHook(t, brokerConfig(endpoint, srv.URL, "tgk_test"), map[string]any{"hook_event_name": "BeforeAgent", "prompt": "hello"})
 	if len(lines()) != 0 || len(*captured) == 0 {
 		t.Fatalf("a socket root does not own must not be used; broker %d", len(lines()))
+	}
+}
+
+func TestBrokerAnswerAsLargeAsTheRequest(t *testing.T) {
+	text := strings.Repeat("some output ", 200_000)
+	want := strings.ReplaceAll(text, "output", "[MASK]")
+	masked, _ := json.Marshal(EvaluateResponse{Status: "transform", TransformedPayload: toolResultPayload([]string{want})})
+	endpoint, _ := fakeBroker(t, `{"v":1,"ok":true,"status":200,"body":`+string(masked)+`}`)
+	cfg := brokerConfig(endpoint, "http://127.0.0.1:1", "")
+	cfg.MaxContentBytes = 4 << 20
+	if out := postResult(t, cfg, text); out.OverwriteResult == nil || *out.OverwriteResult != want {
+		t.Error("the masked text must reach the model")
+	}
+}
+
+// chunkBroker serves each evaluated text with answer until it returns false,
+// then stops listening.
+func chunkBroker(t *testing.T, answer func(text string, w http.ResponseWriter) bool) Config {
+	t.Helper()
+	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "broker.sock"))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				line, _ := bufio.NewReader(conn).ReadBytes('\n')
+				var req brokerRequest
+				var body EvaluateRequest
+				_ = json.Unmarshal(line, &req)
+				_ = json.Unmarshal(req.Body, &body)
+				text, _ := maskedToolResult(body.Payload)
+				rec := httptest.NewRecorder()
+				if !answer(text, rec) {
+					_ = ln.Close()
+					return
+				}
+				line, _ = json.Marshal(brokerAnswer{V: 1, OK: true, Status: 200, Body: rec.Body.Bytes()})
+				_, _ = conn.Write(append(line, '\n'))
+			}()
+		}
+	}()
+	cfg := brokerConfig(ln.Addr().String(), "http://127.0.0.1:1", "")
+	cfg.MaxContentBytes = 1024
+	return cfg
+}
+
+func TestBrokerChunksWithoutAKey(t *testing.T) {
+	text := chunkSecret + numberedLines(400)
+	for _, mode := range []string{"open", "closed"} {
+		cfg := chunkBroker(t, func(text string, w http.ResponseWriter) bool {
+			blockAnswer(text, w)
+			return true
+		})
+		cfg.FailMode = mode
+		if out := postResult(t, cfg, text); !withheld(out) {
+			t.Errorf("%s: a blocked chunk must block the output, got %+v", mode, out)
+		}
+
+		cfg = chunkBroker(t, func(string, http.ResponseWriter) bool {
+			time.Sleep(time.Second)
+			return true
+		})
+		cfg.FailMode, cfg.budget = mode, 200*time.Millisecond
+		if out := postResult(t, cfg, text); withheld(out) != (mode == "closed") {
+			t.Errorf("%s: out of time, got %+v", mode, out)
+		}
+
+		cfg = chunkBroker(t, func(text string, w http.ResponseWriter) bool {
+			if !strings.Contains(text, chunkSecret) {
+				time.Sleep(100 * time.Millisecond)
+				return false
+			}
+			maskAnswer(text, w)
+			return true
+		})
+		cfg.FailMode = mode
+		out := postResult(t, cfg, text)
+		if mode == "closed" && !withheld(out) {
+			t.Errorf("closed: the broker went away, got %+v", out)
+		}
+		if mode == "open" && (out.OverwriteResult == nil || strings.Contains(*out.OverwriteResult, chunkSecret)) {
+			t.Errorf("open: the mask already found must be kept, got %+v", out)
+		}
+	}
+}
+
+func TestBrokerOutOfTimeIsNotAMissingKey(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := viaBroker(ctx, filepath.Join(t.TempDir(), "none.sock"), brokerHookAntigravity, []byte("{}")); errors.Is(err, errNoBroker) {
+		t.Fatalf("got %v", err)
 	}
 }

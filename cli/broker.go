@@ -62,6 +62,9 @@ func defaultBrokerEndpoint() string {
 func viaBroker(ctx context.Context, endpoint, hook string, body []byte) (*EvaluateResponse, error) {
 	conn, err := dialBroker(ctx, endpoint)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("call the TrustSensor broker: %w", ctx.Err())
+		}
 		return nil, fmt.Errorf("%w: %v", errNoBroker, err)
 	}
 	defer conn.Close()
@@ -76,7 +79,11 @@ func viaBroker(ctx context.Context, endpoint, hook string, body []byte) (*Evalua
 	if _, err := conn.Write(append(line, '\n')); err != nil {
 		return nil, fmt.Errorf("call the TrustSensor broker: %w", err)
 	}
-	raw, err := bufio.NewReader(io.LimitReader(conn, maxResponseBytes+64<<10)).ReadBytes('\n')
+	limit := maxResponseBytes(len(body))
+	raw, err := bufio.NewReader(io.LimitReader(conn, limit+1)).ReadBytes('\n')
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("the TrustSensor broker's answer is over %d bytes", limit)
+	}
 	if err != nil && !(errors.Is(err, io.EOF) && len(raw) > 0) {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("call the TrustSensor broker: %w", ctx.Err())

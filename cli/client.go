@@ -9,9 +9,14 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
-const maxResponseBytes = 1 << 20
+// maxResponseBytes is the largest answer read for a request of sent bytes. A
+// masked payload comes back whole, and masks and findings add to it.
+func maxResponseBytes(sent int) int64 {
+	return 1<<20 + 4*int64(sent)
+}
 
 // EvaluateRequest is the wire body for POST /v1/evaluate. A collector API key
 // binds the collector server-side, so no gateway_id/collector_key is sent.
@@ -65,6 +70,8 @@ type guardClient struct {
 	// hook is the hook type the broker evaluates for (gemini_cli or antigravity).
 	hook string
 	http *http.Client
+	// timeout is what one evaluation may take, through the broker included.
+	timeout time.Duration
 }
 
 func newGuardClient(cfg Config, hook string) *guardClient {
@@ -73,7 +80,8 @@ func newGuardClient(cfg Config, hook string) *guardClient {
 		apiKey:  cfg.APIKey,
 		broker:  cfg.brokerEndpoint(),
 		hook:    hook,
-		http:    &http.Client{Timeout: cfg.timeout()},
+		http:    &http.Client{},
+		timeout: cfg.timeout(),
 	}
 }
 
@@ -83,6 +91,8 @@ func newGuardClient(cfg Config, hook string) *guardClient {
 // (auth, validation, rate limit, outage) or broker failure is returned as an
 // error so the caller applies the configured fail mode.
 func (c *guardClient) Evaluate(ctx context.Context, req EvaluateRequest) (*EvaluateResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
 	raw, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("encode evaluate request: %w", err)
@@ -109,9 +119,13 @@ func (c *guardClient) Evaluate(ctx context.Context, req EvaluateRequest) (*Evalu
 	}
 	defer res.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes))
+	limit := maxResponseBytes(len(raw))
+	body, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("read evaluate response: %w", err)
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("evaluate response over %d bytes", limit)
 	}
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("trustguard HTTP %d: %s", res.StatusCode, truncate(string(body), 200))

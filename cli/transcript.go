@@ -16,6 +16,9 @@ var userRequestRE = regexp.MustCompile(`(?s)<USER_REQUEST>(.*?)</USER_REQUEST>`)
 // transcriptTurn is the latest user turn in an Antigravity JSONL transcript.
 // The file format is not a public contract; callers fall back when ok is false.
 type transcriptTurn struct {
+	// prompt is every user message since the latest PLANNER_RESPONSE. A message
+	// blocked before the model stays in the conversation with no reply, and the
+	// next model call reads it with the new one.
 	prompt        string
 	reply         string
 	promptPending bool
@@ -24,6 +27,11 @@ type transcriptTurn struct {
 	// toolOutputs are the tool steps after the latest PLANNER_RESPONSE: the
 	// results the next model call is about to read.
 	toolOutputs []string
+	// toolErrors are the toolOutputs of the calls that failed.
+	toolErrors []string
+	// cut is set when the part of the file that was read starts after the
+	// latest PLANNER_RESPONSE, so tool output before it is missing.
+	cut bool
 }
 
 func transcriptPathOf(in hookInput) string {
@@ -34,19 +42,20 @@ func transcriptPathOf(in hookInput) string {
 }
 
 // readTranscriptSteps decodes the steps in at most the last 8 MiB of path,
-// skipping lines that are not JSON objects. A missing file yields nil.
-func readTranscriptSteps(path string) []map[string]any {
+// skipping lines that are not JSON objects. A missing file yields nil. partial
+// reports a longer file.
+func readTranscriptSteps(path string) (steps []map[string]any, partial bool) {
 	if strings.TrimSpace(path) == "" {
-		return nil
+		return nil, false
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	size := info.Size()
 	start := int64(0)
@@ -54,12 +63,12 @@ func readTranscriptSteps(path string) []map[string]any {
 		start = size - transcriptTailBytes
 	}
 	if _, err := f.Seek(start, 0); err != nil {
-		return nil
+		return nil, false
 	}
 	buf := make([]byte, size-start)
 	n, _ := io.ReadFull(f, buf)
 	if n == 0 {
-		return nil
+		return nil, false
 	}
 	buf = buf[:n]
 	if start > 0 {
@@ -68,7 +77,6 @@ func readTranscriptSteps(path string) []map[string]any {
 		}
 	}
 
-	var steps []map[string]any
 	for _, line := range bytes.Split(buf, []byte("\n")) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
@@ -80,7 +88,7 @@ func readTranscriptSteps(path string) []map[string]any {
 		}
 		steps = append(steps, obj)
 	}
-	return steps
+	return steps, start > 0
 }
 
 // readTranscriptTurn returns the latest user turn. reply is the text of the
@@ -91,27 +99,37 @@ func readTranscriptSteps(path string) []map[string]any {
 // output is first readable on the next PreInvocation.
 func readTranscriptTurn(path string) transcriptTurn {
 	var turn transcriptTurn
-	for _, obj := range readTranscriptSteps(path) {
+	steps, partial := readTranscriptSteps(path)
+	answered := false
+	for _, obj := range steps {
 		switch stepKind(obj) {
 		case "USER_INPUT":
 			turn.ok = true
-			turn.prompt = stepBody(obj)
+			if turn.promptPending && turn.prompt != "" {
+				turn.prompt += "\n\n" + stepBody(obj)
+			} else {
+				turn.prompt = stepBody(obj)
+			}
 			turn.promptPending = true
 			turn.reply = ""
 			turn.replyReady = false
-			turn.toolOutputs = nil
 		case "PLANNER_RESPONSE":
 			turn.ok = true
+			answered = true
 			turn.reply = stepBody(obj)
 			turn.promptPending = false
 			turn.replyReady = turn.reply != ""
-			turn.toolOutputs = nil
+			turn.toolOutputs, turn.toolErrors = nil, nil
 		default:
 			if text := toolStepOutput(obj); text != "" && !turn.promptPending {
 				turn.toolOutputs = append(turn.toolOutputs, text)
+				if failed, _ := obj["error"].(string); strings.TrimSpace(failed) != "" {
+					turn.toolErrors = append(turn.toolErrors, text)
+				}
 			}
 		}
 	}
+	turn.cut = partial && !answered
 	return turn
 }
 
@@ -178,7 +196,9 @@ func stepBody(obj map[string]any) string {
 	return ""
 }
 
-// overwriteArgs is the tool-arg patch Antigravity shallow-merges on decision overwrite.
+// overwriteArgs is the tool-arg rewrite a transform asks for. The hook never
+// applies it: a non-nil result only means the server tried to change
+// arguments that are executed.
 func overwriteArgs(in hookInput, payload map[string]any) map[string]any {
 	if len(payload) == 0 {
 		return nil
