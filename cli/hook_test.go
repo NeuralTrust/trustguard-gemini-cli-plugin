@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -1033,5 +1034,66 @@ func TestAntigravityAttributesCarryEventMetadataOnly(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+const runawayReason = "The same command was repeated. Change the arguments, do something different, or ask the user."
+
+// reasonedFinding is a finding with TrustGuard's own text for its action.
+func reasonedFinding(action, reason string) Finding {
+	return Finding{
+		Source:   FindingSource{Kind: "control", Plugin: "runaway_execution"},
+		Signal:   &FindingSignal{Type: "runaway_execution", Confidence: 1},
+		Outcome:  &FindingOutcome{Action: action},
+		Evidence: map[string]any{"reason": reason},
+	}
+}
+
+func antigravityToolCallInput() map[string]any {
+	return map[string]any{
+		"conversationId":     "conv_1",
+		"rootConversationId": "conv_1",
+		"stepIdx":            4,
+		"cwd":                "/tmp/proj",
+		"workspacePaths":     []string{"/tmp/proj"},
+		"toolCall": map[string]any{
+			"id":   "call_1",
+			"name": "run_command",
+			"args": map[string]any{"CommandLine": "echo A", "toolSummary": "Echo A", "WaitMsBeforeAsync": 500},
+		},
+	}
+}
+
+// Monitor is silent: on report the answer is the one a clean event gets.
+func TestAntigravityMonitorIsSilent(t *testing.T) {
+	cases := []struct {
+		event      string
+		transcript string
+		want       string
+	}{
+		{"PreToolUse", agyTranscript, "allow"},
+		{"PostToolUse", agyTranscript, ""},
+		{"PreInvocation", `{"type":"USER_INPUT","content":"<USER_REQUEST>x</USER_REQUEST>"}` + "\n", ""},
+		{"PreInvocation", agyTranscript, ""},
+		{"PostInvocation", `{"type":"PLANNER_RESPONSE","content":"done"}` + "\n", ""},
+		{"Stop", agyTranscript, ""},
+	}
+	for _, tc := range cases {
+		for _, status := range []string{"report", "allow"} {
+			t.Run(tc.event+" "+status, func(t *testing.T) {
+				srv, captured := stubGuard(t, EvaluateResponse{Status: status, Findings: []Finding{reasonedFinding("report", runawayReason)}})
+				cfg := antigravityConfig(srv.URL)
+				cfg.PromptEnforcement = promptEnforcementInjectTerminate
+				input := antigravityToolCallInput()
+				input["transcriptPath"] = writeTranscript(t, tc.transcript)
+				out := invokeHookEvent(t, cfg, tc.event, input)
+				if len(*captured) == 0 {
+					t.Fatal("the event was not evaluated")
+				}
+				if !reflect.DeepEqual(out, hookOutput{Decision: tc.want}) {
+					t.Fatalf("got %+v, want only decision %q", out, tc.want)
+				}
+			})
+		}
 	}
 }
