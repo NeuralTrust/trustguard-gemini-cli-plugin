@@ -199,7 +199,7 @@ func runChunks(ctx context.Context, cfg Config, in hookInput, base EvaluateReque
 					continue
 				}
 				verdicts[i] = applyVerdict(cfg, res)
-				if isBlock(verdicts[i]) {
+				if isBlock(verdicts[i]) || (verdicts[i].fromTransform && in.HookEventName != "PostToolUse") {
 					cancel()
 				}
 			}

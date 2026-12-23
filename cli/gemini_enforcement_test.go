@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// transform_action no longer decides: a mask without a payload to apply is a deny.
+// transform_action does not decide: a mask without a payload to apply is a deny.
 func TestMaskBlocksWhateverTheTransformAction(t *testing.T) {
 	srv, _ := stubGuard(t, EvaluateResponse{Status: "transform"})
 	for name, input := range map[string]map[string]any{

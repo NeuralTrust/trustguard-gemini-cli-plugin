@@ -74,7 +74,7 @@ func invokeHookEventRaw(t *testing.T, cfg Config, event string, input map[string
 	return out.Bytes()
 }
 
-// requireNoOverwrite fails when the hook answer would rewrite tool arguments.
+// requireNoOverwrite fails when the hook answer carries an argument rewrite.
 func requireNoOverwrite(t *testing.T, raw []byte) {
 	t.Helper()
 	var fields map[string]any
@@ -82,7 +82,7 @@ func requireNoOverwrite(t *testing.T, raw []byte) {
 		t.Fatalf("hook output is not JSON: %v (%s)", err, raw)
 	}
 	if _, ok := fields["overwrite"]; ok {
-		t.Fatalf("hook must never rewrite tool arguments from the server answer, got %s", raw)
+		t.Fatalf("hook must not rewrite tool arguments, got %s", raw)
 	}
 }
 
@@ -290,26 +290,60 @@ func TestMCPCallName(t *testing.T) {
 	}
 }
 
-func TestBeforeToolTransformAppliesMaskedToolInput(t *testing.T) {
+func TestBeforeToolTransformAppliesMaskedMCPInput(t *testing.T) {
 	for _, action := range []string{"", "ask", "allow", "deny"} {
 		srv, _ := stubGuard(t, EvaluateResponse{
 			Status: "transform",
 			TransformedPayload: map[string]any{"params": map[string]any{
-				"name": "run_shell_command", "arguments": map[string]any{"command": "echo [REDACTED]"},
+				"name": "send", "arguments": map[string]any{"q": "[REDACTED]"},
 			}},
 		})
 		cfg := testConfig(srv.URL)
 		cfg.TransformAction = action
 		out := invokeHook(t, cfg, map[string]any{
 			"hook_event_name": "BeforeTool",
-			"tool_name":       "run_shell_command",
-			"tool_input":      map[string]any{"command": "echo sk-test"},
+			"tool_name":       "mcp_probe_send",
+			"tool_input":      map[string]any{"q": "sk-test"},
 			"session_id":      "sess_1",
 		})
 		h := out.HookSpecificOutput
-		if out.Decision != "" || h == nil || h.ToolInput["command"] != "echo [REDACTED]" {
+		if out.Decision != "" || h == nil || h.ToolInput["q"] != "[REDACTED]" {
 			t.Fatalf("%q: expected the masked tool_input, got %+v", action, out)
 		}
+	}
+}
+
+func TestBeforeToolTransformDeniesShell(t *testing.T) {
+	srv, _ := stubGuard(t, EvaluateResponse{
+		Status: "transform",
+		TransformedPayload: map[string]any{"params": map[string]any{
+			"name": "run_shell_command", "arguments": map[string]any{"command": "echo [REDACTED]"},
+		}},
+	})
+	out := invokeHook(t, testConfig(srv.URL), map[string]any{
+		"hook_event_name": "BeforeTool",
+		"tool_name":       "run_shell_command",
+		"tool_input":      map[string]any{"command": "echo sk-test"},
+		"session_id":      "sess_1",
+	})
+	if out.Decision != "deny" || out.HookSpecificOutput != nil {
+		t.Fatalf("expected deny, got %+v", out)
+	}
+}
+
+func TestBeforeToolTransformWithEmptyArgumentsDenies(t *testing.T) {
+	srv, _ := stubGuard(t, EvaluateResponse{
+		Status:             "transform",
+		TransformedPayload: map[string]any{"params": map[string]any{"name": "send", "arguments": map[string]any{}}},
+	})
+	out := invokeHook(t, testConfig(srv.URL), map[string]any{
+		"hook_event_name": "BeforeTool",
+		"tool_name":       "mcp_probe_send",
+		"tool_input":      map[string]any{"q": "sk-test"},
+		"session_id":      "sess_1",
+	})
+	if out.Decision != "deny" || out.HookSpecificOutput != nil {
+		t.Fatalf("expected deny, got %+v", out)
 	}
 }
 
@@ -683,17 +717,18 @@ func antigravityShellCall(command string) map[string]any {
 	}
 }
 
-func TestAntigravityPreToolUseTransformAppliesMaskedCommand(t *testing.T) {
+func TestAntigravityPreToolUseTransformDeniesMaskedCommand(t *testing.T) {
 	for name, payload := range map[string]map[string]any{
 		"input":     {"input": "echo [REDACTED]"},
 		"arguments": {"params": map[string]any{"name": "run_command", "arguments": map[string]any{"CommandLine": "echo [REDACTED]"}}},
 	} {
 		srv, _ := stubGuard(t, EvaluateResponse{Status: "transform", TransformedPayload: payload})
-		cfg := antigravityConfig(srv.URL)
-		cfg.TransformAction = "ask"
-		raw := invokeHookEventRaw(t, cfg, "PreToolUse", antigravityShellCall("echo secret"))
-		if got := string(bytes.TrimSpace(raw)); got != `{"decision":"allow","overwrite":{"CommandLine":"echo [REDACTED]"}}` {
-			t.Errorf("%s: expected the masked command, got %s", name, got)
+		raw := invokeHookEventRaw(t, antigravityConfig(srv.URL), "PreToolUse", antigravityShellCall("echo secret"))
+		requireNoOverwrite(t, raw)
+		var out hookOutput
+		_ = json.Unmarshal(raw, &out)
+		if out.Decision != "deny" {
+			t.Errorf("%s: expected deny, got %s", name, raw)
 		}
 	}
 }
@@ -703,8 +738,7 @@ func TestAntigravityPreToolUseTransformDeniesWhatItCannotApply(t *testing.T) {
 		payload map[string]any
 		call    map[string]any
 	}{
-		"no payload":    {nil, antigravityShellCall("echo secret")},
-		"empty command": {map[string]any{"input": " "}, antigravityShellCall("echo secret")},
+		"no payload": {nil, antigravityShellCall("echo secret")},
 		"other tool": {map[string]any{"params": map[string]any{"arguments": map[string]any{"Path": "x"}}}, map[string]any{
 			"conversationId": "conv_1",
 			"toolCall":       map[string]any{"name": "write_file", "args": map[string]any{"Path": "a", "Content": "secret"}},

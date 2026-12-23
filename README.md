@@ -92,13 +92,13 @@ plugin: sent as plain `all` input, TrustGuard would score them as user prompts
 ### Masking rules
 
 A mask is never forwarded as the original text. It is applied where the host can
-rewrite the content and denied otherwise. `transform_action` is still accepted in
-config files, but no longer decides what happens to a mask.
+rewrite the content and denied otherwise. `transform_action` is accepted in config
+files and ignored for masks.
 
 | Surface | Gemini CLI | Antigravity |
 |---|---|---|
 | Prompt | Denied: no host hook can rewrite a prompt | Denied (the turn ends before the model is called) |
-| Tool call | `BeforeTool`: the masked arguments are merged over `tool_input`. Denied if the answer has no arguments | `PreToolUse` on `run_command`: the masked command is applied through `overwrite`. Other tools, and an answer with no command, are denied |
+| Tool call | `BeforeTool`: MCP and file tools: the masked arguments are merged over `tool_input`; shell commands (`run_shell_command`): denied. Denied too if the answer has no arguments | `PreToolUse`: denied, shell commands (`run_command`) included |
 | Tool result | `AfterTool` cannot rewrite a result: it is withheld and marked untrusted | `PostToolUse`: the masked text replaces the result through `overwriteResult`; withheld if the masked text cannot be read |
 
 ### Files
@@ -161,12 +161,11 @@ request was blocked, `inject_terminate` also ends the turn on a blocked reply,
 `off` only records.
 
 A blocked prompt or tool names the detector or gate in the message. A DLP
-`transform` on `run_command` runs the masked command (`overwrite`); see
-[Masking rules](#masking-rules).
+`transform` on a tool call is denied; see [Masking rules](#masking-rules).
 
 | Antigravity event | TrustGuard protocol | Direction | Host output |
 |---|---|---|---|
-| `PreToolUse` (`run_command`) | `mcp` tools/call | input | `deny`, `force_ask` or `allow`; `overwrite` carries a masked `run_command` |
+| `PreToolUse` (`run_command`) | `mcp` tools/call | input | `deny`, `force_ask` or `allow` |
 | `PreToolUse` (other tools) | `mcp` tools/call | input | same |
 | `PostToolUse` | `mcp` result (the tool's output or error) | output | `overwriteResult` when the result is blocked or masked |
 | `PreInvocation` | `llm` user prompt, or `mcp` result with a failed tool's error | input / output | `errorMessage` and `terminationBehavior: terminate` when either is blocked |
@@ -230,7 +229,7 @@ environment variables winning unless MDM managed mode locks the field:
 | `data_url` | `TRUSTGUARD_DATA_URL` | `http://localhost:8081` | TrustGuard data-plane base URL |
 | `api_key` | `TRUSTGUARD_API_KEY` | — | Collector API key (`tgk_…`). Without it, and without a TrustSensor broker serving the hook, `fail_mode` applies (Antigravity allows) |
 | `fail_mode` | `TRUSTGUARD_FAIL_MODE` | `open` | `open` allows, `closed` denies when an event cannot be evaluated |
-| `transform_action` | `TRUSTGUARD_TRANSFORM_ACTION` | `deny` (Antigravity: `ask`) | Accepted so existing config files load; ignored for masks. See [Masking rules](#masking-rules) and [Antigravity](#antigravity) |
+| `transform_action` | `TRUSTGUARD_TRANSFORM_ACTION` | — (ignored) | Accepted so existing config files load; ignored for masks. See [Masking rules](#masking-rules) and [Antigravity](#antigravity) |
 | `report_notice` | — | `true` | Show report-only findings to the developer |
 | `timeout_ms` | `TRUSTGUARD_TIMEOUT_MS` | `5000` | Per-call evaluate timeout |
 | `max_content_bytes` | — | `262144` | Tool result bytes sent to the guard in one request. Larger outputs go in [chunks](#large-tool-outputs) |

@@ -195,24 +195,3 @@ func stepBody(obj map[string]any) string {
 	}
 	return ""
 }
-
-// overwriteArgs is the masked command of an Antigravity run_command call, as
-// the arguments to merge over it. nil for any other tool or an empty command.
-func overwriteArgs(in hookInput, payload map[string]any) map[string]any {
-	if in.ToolName != antigravityShellTool || in.mcp != nil {
-		return nil
-	}
-	// Tool calls are sent as MCP tools/call, so a mask comes back with the
-	// arguments under params.arguments.
-	if params, ok := payload["params"].(map[string]any); ok {
-		if args, ok := params["arguments"].(map[string]any); ok {
-			payload = args
-		}
-	}
-	for _, key := range []string{"CommandLine", "input", "command"} {
-		if cmd, ok := payload[key].(string); ok && strings.TrimSpace(cmd) != "" {
-			return map[string]any{"CommandLine": cmd}
-		}
-	}
-	return nil
-}

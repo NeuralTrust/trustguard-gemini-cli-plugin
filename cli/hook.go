@@ -96,9 +96,6 @@ type hookOutput struct {
 	// OverwriteResult replaces a finished tool's output before the model reads
 	// it. A pointer, so an empty replacement is still sent.
 	OverwriteResult *string `json:"overwriteResult,omitempty"`
-	// Overwrite is merged into Antigravity's tool arguments before the tool
-	// runs; it carries a mask only.
-	Overwrite map[string]any `json:"overwrite,omitempty"`
 }
 
 type injectStep struct {
@@ -128,8 +125,8 @@ const (
 	askApprovalMessage = "A TrustGuard policy needs your approval to continue."
 	blockedMessage     = "TrustGuard blocked this action"
 
-	// antigravityShellTool is Antigravity's shell tool; its argument is CommandLine.
-	antigravityShellTool = "run_command"
+	// geminiShellTool is Gemini CLI's shell tool: a mask on it is denied.
+	geminiShellTool = "run_shell_command"
 
 	hostGeminiCLI   = "gemini-cli"
 	hostAntigravity = "antigravity"
@@ -922,7 +919,7 @@ func toHookOutput(cfg Config, in hookInput, v verdict) hookOutput {
 		}}}
 
 	case "PostInvocation":
-		if isBlock(v) && cfg.endsBlockedReply() {
+		if v.permission == permissionDeny && cfg.endsBlockedReply() {
 			msg := "TrustGuard blocked this reply"
 			if v.reason != "" {
 				msg += ": " + v.reason
@@ -1026,20 +1023,17 @@ func isBlock(v verdict) bool {
 	return v.permission == permissionDeny && !v.fromTransform
 }
 
-// maskedToolCall applies a mask to the tool call: Gemini CLI merges tool_input
-// over the arguments, Antigravity merges overwrite (run_command only). ok is
-// false when the payload holds no arguments to apply, and the call is denied.
+// maskedToolCall applies a mask to a Gemini CLI tool call: BeforeTool merges
+// tool_input over the arguments. Shell commands are never rewritten (mask tokens
+// are shell globs) and Antigravity cannot apply a mask, so both are denied, as is
+// a payload with no arguments.
 func maskedToolCall(in hookInput, payload map[string]any) (hookOutput, bool) {
-	if in.HookEventName == "PreToolUse" {
-		args := overwriteArgs(in, payload)
-		if args == nil {
-			return hookOutput{}, false
-		}
-		return hookOutput{Decision: permissionAllow, Overwrite: args}, true
+	if in.HookEventName != "BeforeTool" || in.ToolName == geminiShellTool {
+		return hookOutput{}, false
 	}
 	params, _ := payload["params"].(map[string]any)
 	args, ok := params["arguments"].(map[string]any)
-	if !ok {
+	if !ok || len(args) == 0 {
 		return hookOutput{}, false
 	}
 	return hookOutput{HookSpecificOutput: &hookSpecificOutput{HookEventName: "BeforeTool", ToolInput: args}}, true

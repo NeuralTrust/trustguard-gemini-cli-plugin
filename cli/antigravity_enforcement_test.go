@@ -424,3 +424,13 @@ func TestAntigravityChecksToolOutputBeforeAnUnreadablePrompt(t *testing.T) {
 		t.Fatalf("evaluated %q, answered %+v", got, out)
 	}
 }
+
+func TestAntigravityMaskedReplyEndsTheTurn(t *testing.T) {
+	srv, _ := stubGuard(t, EvaluateResponse{Status: "transform"})
+	out := invokeHookEvent(t, antigravityConfig(srv.URL), "PostInvocation", map[string]any{
+		"conversationId": "c", "transcriptPath": writeTranscript(t, `{"type":"PLANNER_RESPONSE","content":"the reply"}`+"\n"),
+	})
+	if out.TerminationBehavior != "terminate" {
+		t.Fatalf("a masked reply must end the turn, got %+v", out)
+	}
+}
