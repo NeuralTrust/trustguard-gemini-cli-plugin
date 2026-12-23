@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -459,6 +461,9 @@ func TestToolResponseBlocks(t *testing.T) {
 		{"only non text parts", `{"llmContent":[{"inlineData":{"mimeType":"image/png"}}]}`, nil},
 		{"single part object", `{"llmContent":{"text":"solo"}}`, []string{"solo"}},
 		{"falls back to returnDisplay", `{"llmContent":"","returnDisplay":"shown"}`, []string{"shown"}},
+		{"error before the generic text", `{"llmContent":"Could not read file.","error":{"message":"File not found: a"}}`, []string{"File not found: a", "Could not read file."}},
+		{"error equal to the text", `{"llmContent":"boom\n","error":{"message":"boom\n"}}`, []string{"boom\n"}},
+		{"error without a message", `{"llmContent":"x","error":{}}`, []string{"x"}},
 		{"error message only", `{"error":{"message":" boom "}}`, []string{"boom"}},
 		{"empty llmContent", `{"llmContent":""}`, nil},
 		{"unknown shape as json", `{"foo":1}`, []string{`{"foo":1}`}},
@@ -1026,5 +1031,104 @@ func TestAntigravityAttributesCarryEventMetadataOnly(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+const runawayReason = "The same command was repeated. Change the arguments, do something different, or ask the user."
+
+// reasonedFinding is a finding with TrustGuard's own text for its action.
+func reasonedFinding(action, reason string) Finding {
+	return Finding{
+		Source:   FindingSource{Kind: "control", Plugin: "runaway_execution"},
+		Signal:   &FindingSignal{Type: "runaway_execution", Confidence: 1},
+		Outcome:  &FindingOutcome{Action: action},
+		Evidence: map[string]any{"reason": reason},
+	}
+}
+
+func antigravityToolCallInput() map[string]any {
+	return map[string]any{
+		"conversationId":     "conv_1",
+		"rootConversationId": "conv_1",
+		"stepIdx":            4,
+		"cwd":                "/tmp/proj",
+		"workspacePaths":     []string{"/tmp/proj"},
+		"toolCall": map[string]any{
+			"id":   "call_1",
+			"name": "run_command",
+			"args": map[string]any{"CommandLine": "echo A", "toolSummary": "Echo A", "WaitMsBeforeAsync": 500},
+		},
+	}
+}
+
+// Monitor is silent: on report the answer is the one a clean event gets.
+func TestAntigravityMonitorIsSilent(t *testing.T) {
+	cases := []struct {
+		event      string
+		transcript string
+		want       string
+	}{
+		{"PreToolUse", agyTranscript, "allow"},
+		{"PostToolUse", agyTranscript, ""},
+		{"PreInvocation", `{"type":"USER_INPUT","content":"<USER_REQUEST>x</USER_REQUEST>"}` + "\n", ""},
+		{"PreInvocation", agyTranscript, ""},
+		{"PostInvocation", `{"type":"PLANNER_RESPONSE","content":"done"}` + "\n", ""},
+		{"Stop", agyTranscript, ""},
+	}
+	for _, tc := range cases {
+		for _, status := range []string{"report", "allow"} {
+			t.Run(tc.event+" "+status, func(t *testing.T) {
+				srv, captured := stubGuard(t, EvaluateResponse{Status: status, Findings: []Finding{reasonedFinding("report", runawayReason)}})
+				cfg := antigravityConfig(srv.URL)
+				cfg.PromptEnforcement = promptEnforcementInjectTerminate
+				input := antigravityToolCallInput()
+				input["transcriptPath"] = writeTranscript(t, tc.transcript)
+				out := invokeHookEvent(t, cfg, tc.event, input)
+				if len(*captured) == 0 {
+					t.Fatal("the event was not evaluated")
+				}
+				if !reflect.DeepEqual(out, hookOutput{Decision: tc.want}) {
+					t.Fatalf("got %+v, want only decision %q", out, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestPluginInfoAttributes(t *testing.T) {
+	hosts := []struct {
+		group, event string
+		input        func() map[string]any
+	}{
+		{"antigravity", "PreToolUse", antigravityToolCallInput},
+		{"gemini_cli", "", func() map[string]any {
+			return map[string]any{
+				"hook_event_name": "BeforeTool",
+				"tool_name":       "run_shell_command",
+				"tool_input":      map[string]any{"command": "ls"},
+				"cwd":             "/tmp/proj",
+			}
+		}},
+	}
+	for _, host := range hosts {
+		for ci, want := range map[bool]any{true: "true", false: nil} {
+			t.Run(fmt.Sprintf("%s ci=%v", host.group, ci), func(t *testing.T) {
+				srv, captured := stubGuard(t, EvaluateResponse{Status: "allow"})
+				cfg := testConfig(srv.URL)
+				cfg.ci = ci
+				input := host.input()
+				// The event cannot speak for the plugin.
+				input["ci"] = "maybe"
+				input["plugin_version"] = "9.9.9"
+				invokeHookEvent(t, cfg, host.event, input)
+				attrs := attr(t, captured, host.group)
+				if attrs["plugin_version"] != integrationVersion || attrs["ci"] != want {
+					t.Fatalf("got plugin_version=%v ci=%v, want %s and %v", attrs["plugin_version"], attrs["ci"], integrationVersion, want)
+				}
+				if attrs["cwd"] != "/tmp/proj" {
+					t.Fatalf("the event's own fields must stay, got %v", attrs)
+				}
+			})
+		}
 	}
 }

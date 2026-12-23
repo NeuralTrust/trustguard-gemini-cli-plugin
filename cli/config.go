@@ -21,8 +21,9 @@ type Config struct {
 	// DataURL is the TrustGuard data-plane base URL (serves /v1/evaluate).
 	DataURL string `json:"data_url"`
 	// APIKey is a collector API key (tgk_…); with it no routing key is needed.
-	// In enterprise deployments this is the org-wide Gemini CLI collector key,
-	// provisioned by MDM — employees do not need a NeuralTrust account.
+	// In enterprise deployments this is the org-wide key of the host's own
+	// integration (Gemini CLI or Google Antigravity), provisioned by MDM —
+	// employees do not need a NeuralTrust account.
 	APIKey string `json:"api_key"`
 	// FailMode decides the verdict when TrustGuard is unreachable or errors:
 	// "open" allows, "closed" denies.
@@ -61,6 +62,8 @@ type Config struct {
 	managed bool
 	// budget is the time a hook run has for all its evaluations.
 	budget time.Duration
+	// ci is sent as the ci attribute: the CI variable is a true boolean.
+	ci bool
 }
 
 const (
@@ -162,6 +165,7 @@ func managedConfigPaths(host string) []string {
 //   - Managed (enterprise): the MDM system file carries an api_key or a
 //     broker setting. Everything that decides how a rule is applied comes from
 //     that file; the user file and env only set report_notice and consumer_id.
+//     ci is not a setting: it always comes from the CI variable.
 //   - Local / BYO: no managed key. User file then env win, as before.
 func loadConfig(host string) Config {
 	cfg := readConfigFiles(systemConfigPaths(host))
@@ -169,7 +173,7 @@ func loadConfig(host string) Config {
 	applyOverlay(&cfg, readConfigFiles(userConfigPaths(host)))
 	applyEnv(&cfg)
 	if cfg.managed {
-		managed.ReportNotice, managed.ConsumerID = cfg.ReportNotice, cfg.ConsumerID
+		managed.ReportNotice, managed.ConsumerID, managed.ci = cfg.ReportNotice, cfg.ConsumerID, cfg.ci
 		cfg = managed
 	}
 	cfg.applyDefaults(host)
@@ -223,6 +227,8 @@ func applyOverlay(cfg *Config, overlay Config) {
 }
 
 func applyEnv(cfg *Config) {
+	// A CI value that is not a boolean leaves ci false.
+	cfg.ci, _ = strconv.ParseBool(strings.TrimSpace(os.Getenv("CI")))
 	if v := os.Getenv("TRUSTGUARD_DATA_URL"); v != "" && !cfg.managed {
 		cfg.DataURL = v
 	}

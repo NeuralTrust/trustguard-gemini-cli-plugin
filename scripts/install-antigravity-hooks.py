@@ -6,6 +6,9 @@ Default target is the user file ~/.gemini/config/hooks.json. Workspace
 (google-antigravity/antigravity-cli#1036), so user-level is the default.
 
 Only the "trustguard" key is written. Every other named hook stays.
+
+Install in one of the two: Antigravity runs the hooks of both files, so with
+both every event is evaluated twice.
 """
 
 from __future__ import annotations
@@ -93,6 +96,24 @@ def user_hooks_path() -> Path:
     if override:
         return Path(override)
     return Path.home() / ".gemini" / "config" / "hooks.json"
+
+
+def has_trustguard(path: Path) -> bool:
+    """Whether path already runs TrustGuard. A file that cannot be read runs nothing."""
+    try:
+        parsed = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(parsed, dict) and HOOK_NAME in parsed
+
+
+def warn_if_duplicated(workspace: Path, user: Path) -> None:
+    if has_trustguard(workspace) and has_trustguard(user) and not workspace.samefile(user):
+        print(
+            f"warning: {HOOK_NAME} is in both {user} and {workspace}. Antigravity runs both, so every event "
+            f"is evaluated twice. Delete the {HOOK_NAME} entry from one of them.",
+            file=sys.stderr,
+        )
 
 
 def bootstrap_version(hook_js: Path) -> str:
@@ -199,16 +220,14 @@ def main() -> None:
         smoke_test(root)
 
     block = trustguard_block(sh, ps1)
-    wrote = False
-    if args.workspace is not None:
-        workspace = Path(args.workspace).resolve() / ".agents" / "hooks.json"
-        merge_target(workspace, block)
-        wrote = True
+    user = user_hooks_path()
+    # Without --workspace, the current directory is the one project to check.
+    workspace = Path(args.workspace or ".").resolve() / ".agents" / "hooks.json"
     if args.user or args.workspace is None:
-        merge_target(user_hooks_path(), block)
-        wrote = True
-    if not wrote:
-        raise SystemExit("no hooks.json target")
+        merge_target(user, block)
+    if args.workspace is not None:
+        merge_target(workspace, block)
+    warn_if_duplicated(workspace, user)
 
 
 if __name__ == "__main__":

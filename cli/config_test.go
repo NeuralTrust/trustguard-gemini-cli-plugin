@@ -139,3 +139,36 @@ func TestTransformActionDefaultsPerHost(t *testing.T) {
 		}
 	}
 }
+
+func TestCIVariable(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TRUSTGUARD_GEMINI_CLI_SYSTEM_CONFIG", filepath.Join(dir, "missing-system.json"))
+	t.Setenv("TRUSTGUARD_GEMINI_CLI_CONFIG", filepath.Join(dir, "missing-user.json"))
+	for value, want := range map[string]bool{
+		"true": true, "1": true, "TRUE": true, " true ": true,
+		"": false, "false": false, "0": false, "yes": false, "woodpecker": false,
+	} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("CI", value)
+			if got := loadConfig(hostGeminiCLI).ci; got != want {
+				t.Fatalf("CI=%q gives ci=%v, want %v", value, got, want)
+			}
+		})
+	}
+}
+
+// Managed mode locks the settings, but ci describes the machine.
+func TestCIVariableInManagedMode(t *testing.T) {
+	system := filepath.Join(t.TempDir(), "system.json")
+	if err := os.WriteFile(system, []byte(`{"api_key":"tgk_managed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRUSTGUARD_GEMINI_CLI_SYSTEM_CONFIG", system)
+	t.Setenv("TRUSTGUARD_GEMINI_CLI_CONFIG", filepath.Join(t.TempDir(), "missing-user.json"))
+	t.Setenv("CI", "true")
+	for _, host := range []string{hostGeminiCLI, hostAntigravity} {
+		if cfg := loadConfig(host); !cfg.managed || !cfg.ci {
+			t.Errorf("%s: managed=%v ci=%v, want both", host, cfg.managed, cfg.ci)
+		}
+	}
+}

@@ -60,14 +60,14 @@ Usage:
   trustguard-gemini-cli [hook]       evaluate one hook event (stdin JSON → stdout JSON)
   trustguard-gemini-cli version      print version
 
-Runtime configuration (env wins over ~/.trustguard/gemini-cli.json, except when
-MDM managed mode locks api_key/data_url/fail_mode/broker). Antigravity also reads
-antigravity.json next to it, which wins, and managed mode locks its enforcement too:
+Runtime configuration (env wins over ~/.trustguard/gemini-cli.json). Antigravity
+also reads antigravity.json next to it, which wins over that file. In MDM managed
+mode the managed file decides, and none of these change it:
   TRUSTGUARD_DATA_URL            data-plane base URL   (default http://localhost:8081)
-  TRUSTGUARD_API_KEY             org Gemini CLI collector API key (tgk_…)
+  TRUSTGUARD_API_KEY             org collector API key (tgk_…); Antigravity needs its own integration's
   TRUSTGUARD_FAIL_MODE           open|closed on guard errors (default open)
   TRUSTGUARD_TIMEOUT_MS          evaluate timeout in ms      (default 5000)
   TRUSTGUARD_BROKER              auto|off: evaluate through the TrustSensor agent's broker (default auto)
-  TRUSTGUARD_GEMINI_CLI_CONFIG   alternative config file path
+  TRUSTGUARD_GEMINI_CLI_CONFIG   alternative config file path; antigravity.json is then not read
 `)
 }

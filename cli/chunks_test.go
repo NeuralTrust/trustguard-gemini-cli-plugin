@@ -326,6 +326,9 @@ func TestChunkRequestsCarryTheirPosition(t *testing.T) {
 		if req.SessionID != "c" || event["conversationId"] != "c" || event["stepIdx"] != float64(3) || r.ContentLength > 4096 {
 			t.Errorf("got %d bytes, session %q, event %v", r.ContentLength, req.SessionID, event)
 		}
+		if event["plugin_version"] != integrationVersion || event["ci"] != "true" {
+			t.Errorf("a chunk lost what the plugin adds, got %v", event)
+		}
 		part, _ := event["chunk"].(map[string]any)
 		seen <- part
 		reply(w, EvaluateResponse{Status: "allow"})
@@ -333,6 +336,7 @@ func TestChunkRequestsCarryTheirPosition(t *testing.T) {
 	t.Cleanup(srv.Close)
 	cfg := testConfig(srv.URL)
 	cfg.MaxContentBytes = 2048
+	cfg.ci = true
 	postResult(t, cfg, numberedLines(300))
 	close(seen)
 	got := map[float64]bool{}
@@ -474,6 +478,72 @@ func TestAfterToolChecksTheWholeResult(t *testing.T) {
 	if out := afterTool(t, cfg, map[string]any{"llmContent": text}); out.Decision != "" || calls.Load() < 6 {
 		t.Errorf("clean: got %+v after %d calls", out, calls.Load())
 	}
+}
+
+// longestOutput is the longest text of one line whose end the chunks reach.
+func longestOutput(size int) int {
+	n := size
+	for {
+		if _, rest := splitChunks(strings.Repeat("x", n+1), size); rest != "" {
+			return n
+		}
+		n++
+	}
+}
+
+func TestAfterToolErrorTakesNoRoomFromTheOutput(t *testing.T) {
+	const size = 1024
+	full := strings.Repeat("x", longestOutput(size)-len(chunkSecret))
+	for name, tc := range map[string]struct{ output, failure string }{
+		"at the end of the longest output":  {full + chunkSecret, strings.Repeat("e", 200)},
+		"in the error":                      {full, "boom " + chunkSecret},
+		"in the error of a short output":    {"generic text", strings.Repeat("e", size-100) + chunkSecret},
+		"at the end of a long error":        {"generic text", numberedLines(200) + chunkSecret},
+		"where a long error is cut":         {"generic text", strings.Repeat("e", size-5) + chunkSecret},
+		"at the end of an output that fits": {strings.Repeat("x", size-len(chunkSecret)) + chunkSecret, "boom"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			response := map[string]any{"llmContent": tc.output, "error": map[string]any{"message": tc.failure}}
+			for verdict, answer := range map[string]func(string, http.ResponseWriter){"block": blockAnswer, "mask": maskAnswer} {
+				cfg, calls := chunkGuard(t, size, answer)
+				out := afterTool(t, cfg, response)
+				if out.Decision != "deny" || strings.Contains(out.Reason, chunkSecret) {
+					t.Errorf("%s: got %+v", verdict, out)
+				}
+				if calls.Load() > maxChunks+1 {
+					t.Errorf("%s: %d calls", verdict, calls.Load())
+				}
+			}
+		})
+	}
+	t.Run("clean", func(t *testing.T) {
+		cfg, calls := chunkGuard(t, size, blockAnswer)
+		cfg.FailMode = "closed"
+		out := afterTool(t, cfg, map[string]any{"llmContent": full, "error": map[string]any{"message": "boom"}})
+		if out.Decision != "" || calls.Load() != maxChunks+1 {
+			t.Errorf("got %+v after %d calls", out, calls.Load())
+		}
+	})
+	t.Run("clean error over one chunk", func(t *testing.T) {
+		for _, mode := range []string{"open", "closed"} {
+			cfg, _ := chunkGuard(t, size, blockAnswer)
+			cfg.FailMode = mode
+			out := afterTool(t, cfg, map[string]any{"llmContent": "x", "error": map[string]any{"message": strings.Repeat("e", size+1)}})
+			if out.Decision != "" {
+				t.Errorf("%s: got %+v", mode, out)
+			}
+		}
+	})
+	t.Run("error over the chunks left", func(t *testing.T) {
+		for mode, want := range map[string]string{"open": "", "closed": "deny"} {
+			cfg, _ := chunkGuard(t, size, blockAnswer)
+			cfg.FailMode = mode
+			out := afterTool(t, cfg, map[string]any{"llmContent": full, "error": map[string]any{"message": strings.Repeat("e", size+1)}})
+			if out.Decision != want {
+				t.Errorf("%s: got %+v", mode, out)
+			}
+		}
+	})
 }
 
 func TestAfterToolChunkFailure(t *testing.T) {

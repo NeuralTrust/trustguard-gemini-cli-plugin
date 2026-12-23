@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -127,6 +128,8 @@ const (
 
 	// geminiShellTool is Gemini CLI's shell tool: a mask on it is denied.
 	geminiShellTool = "run_shell_command"
+	// antigravityShellTool is Antigravity's shell tool.
+	antigravityShellTool = "run_command"
 
 	hostGeminiCLI   = "gemini-cli"
 	hostAntigravity = "antigravity"
@@ -172,6 +175,7 @@ func runHook(stdin io.Reader, stdout io.Writer, configFor func(host string) Conf
 		return writeHookOutput(stdout, failModeOutput(configFor(in.Host), in, err))
 	}
 	cfg := configFor(in.Host)
+	stampPluginInfo(attrs, cfg)
 	// The host goes on without an answer when a hook runs out of time.
 	ctx, cancel := context.WithDeadline(context.Background(), start.Add(cfg.budget))
 	defer cancel()
@@ -268,8 +272,8 @@ func evaluateEvent(ctx context.Context, cfg Config, in hookInput, hookAttrs map[
 	req, ok := buildEvaluateRequest(cfg, in, hookAttrs)
 	out := passthrough(in)
 	if ok {
-		if text := chunkedOutput(cfg, in); text != "" {
-			out = evaluateChunks(ctx, cfg, in, req, text)
+		if text, failure := chunkedOutput(cfg, in); text != "" {
+			out = evaluateChunks(ctx, cfg, in, req, text, failure)
 		} else {
 			out = evaluateRequest(ctx, cfg, in, req)
 		}
@@ -314,19 +318,25 @@ func logNoKey(in hookInput) {
 }
 
 // chunkedOutput is the tool output that does not fit in one request, empty when
-// it does.
-func chunkedOutput(cfg Config, in hookInput) string {
-	text := ""
+// it does, and the error Gemini CLI gives next to it.
+func chunkedOutput(cfg Config, in hookInput) (text, failure string) {
 	switch {
 	case in.HookEventName == "AfterTool", in.HookEventName == "PostToolUse":
-		text = strings.Join(toolOutputBlocks(in), "\n\n")
+		var blocks []string
+		if in.HookEventName == "AfterTool" && in.Result == nil {
+			failure, blocks = toolResponseParts(in.ToolResponse)
+		}
+		if len(blocks) == 0 {
+			failure, blocks = "", toolOutputBlocks(in)
+		}
+		text = strings.Join(blocks, "\n\n")
 	case in.toolOutput:
 		text = in.uncheckedToolOutput(cfg.eventEnabled("PostToolUse"))
 	}
-	if len(text) <= cfg.MaxContentBytes {
-		return ""
+	if len(failure)+len(text) <= cfg.MaxContentBytes {
+		return "", ""
 	}
-	return text
+	return text, failure
 }
 
 // toolOutputBlocks is what a finished tool call returned: its result or error,
@@ -348,12 +358,50 @@ func toolOutputBlocks(in hookInput) []string {
 	return blocks
 }
 
-// toolResultPayload is an MCP result with one text block per text.
-func toolResultPayload(texts []string) map[string]any {
+// failedCommandRE is the first line Antigravity writes in the result of a command
+// that exited with a code other than 0; such a command has no error. In any other
+// tool's result the line is what the tool read.
+var failedCommandRE = regexp.MustCompile(`^Command exited with code -?[1-9]`)
+
+// notRunErrors start the error Antigravity gives for a call that never ran:
+// denied by its own permissions or by a hook.
+var notRunErrors = []string{"permission check failed for ", "tool call denied by pre-tool hook"}
+
+// toolNotRun reports a call that was denied, so it has no result to evaluate. A
+// call that brings one is evaluated whatever its error says.
+func toolNotRun(in hookInput) bool {
+	if in.Result != nil && strings.TrimSpace(*in.Result) != "" {
+		return false
+	}
+	failed := strings.TrimSpace(in.Error)
+	return slices.ContainsFunc(notRunErrors, func(prefix string) bool {
+		return strings.HasPrefix(failed, prefix)
+	})
+}
+
+// toolFailed reports a tool call that ran and failed.
+func toolFailed(in hookInput) bool {
+	if strings.TrimSpace(in.Error) != "" {
+		return true
+	}
+	if in.Result != nil {
+		return in.ToolName == antigravityShellTool && failedCommandRE.MatchString(*in.Result)
+	}
+	var res toolResponse
+	return json.Unmarshal(in.ToolResponse, &res) == nil && res.Error != nil
+}
+
+// toolResultPayload is an MCP result with one text block per text. isError is
+// there only for a tool that failed: TrustGuard reads the failure from it alone.
+func toolResultPayload(texts []string, failed bool) map[string]any {
+	result := map[string]any{"content": textBlocks(texts)}
+	if failed {
+		result["isError"] = true
+	}
 	return map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
-		"result":  map[string]any{"content": textBlocks(texts)},
+		"result":  result,
 	}
 }
 
@@ -407,13 +455,20 @@ func buildEvaluateRequest(cfg Config, in hookInput, hookAttrs map[string]any) (E
 		return base, true
 
 	case "AfterTool", "PostToolUse":
-		blocks := toolOutputBlocks(in)
-		if len(blocks) == 0 {
+		if toolNotRun(in) {
 			return base, false
+		}
+		blocks, failed := toolOutputBlocks(in), toolFailed(in)
+		if len(blocks) == 0 {
+			if !failed {
+				return base, false
+			}
+			// A failure counts even when it says nothing.
+			blocks = []string{""}
 		}
 		base.Direction = "output"
 		base.Protocol = "mcp"
-		base.Payload = toolResultPayload(blocks)
+		base.Payload = toolResultPayload(blocks, failed)
 		stampToolName(base.Attributes, mcpCallName(in))
 		stampMCPServer(base.Attributes, in)
 		return base, true
@@ -443,7 +498,7 @@ func buildEvaluateRequest(cfg Config, in hookInput, hookAttrs map[string]any) (E
 			}
 			base.Direction = "output"
 			base.Protocol = "mcp"
-			base.Payload = toolResultPayload([]string{text})
+			base.Payload = toolResultPayload([]string{text}, false)
 			return base, true
 		}
 		content := in.pendingPrompt()
@@ -626,39 +681,55 @@ func decodeToolArguments(raw json.RawMessage) any {
 	return map[string]any{"input": string(raw)}
 }
 
+// toolResponse is the tool_response of Gemini CLI's AfterTool.
+type toolResponse struct {
+	LLMContent    json.RawMessage `json:"llmContent"`
+	ReturnDisplay json.RawMessage `json:"returnDisplay"`
+	Error         *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
 // toolResponseBlocks gives one text block per part of tool_response, as TrustGate sends an MCP result.
 // Nothing textual yields nil; an unknown shape stays compact JSON.
 func toolResponseBlocks(raw json.RawMessage) []string {
+	failure, texts := toolResponseParts(raw)
+	// llmContent can be a generic text for the error, so the error goes first.
+	if failure != "" {
+		return append([]string{failure}, texts...)
+	}
+	return texts
+}
+
+// toolResponseParts is the text of a tool_response, one per part, and its error
+// when no part repeats it.
+func toolResponseParts(raw json.RawMessage) (failure string, texts []string) {
 	if len(raw) == 0 {
-		return nil
+		return "", nil
 	}
 	var asString string
 	if err := json.Unmarshal(raw, &asString); err == nil {
-		return nonBlank([]string{asString})
+		return "", nonBlank([]string{asString})
 	}
-	var res struct {
-		LLMContent    json.RawMessage `json:"llmContent"`
-		ReturnDisplay json.RawMessage `json:"returnDisplay"`
-		Error         *struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
+	var res toolResponse
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return nonBlank([]string{strings.TrimSpace(string(raw))})
+		return "", nonBlank([]string{strings.TrimSpace(string(raw))})
 	}
 	if res.LLMContent == nil && res.ReturnDisplay == nil && res.Error == nil {
-		return nonBlank([]string{strings.TrimSpace(string(raw))})
+		return "", nonBlank([]string{strings.TrimSpace(string(raw))})
 	}
-	if texts := partsTexts(res.LLMContent); len(texts) > 0 {
-		return texts
-	}
-	if texts := partsTexts(res.ReturnDisplay); len(texts) > 0 {
-		return texts
+	texts = partsTexts(res.LLMContent)
+	if len(texts) == 0 {
+		texts = partsTexts(res.ReturnDisplay)
 	}
 	if res.Error != nil {
-		return nonBlank([]string{strings.TrimSpace(res.Error.Message)})
+		message := strings.TrimSpace(res.Error.Message)
+		same := func(text string) bool { return strings.TrimSpace(text) == message }
+		if message != "" && !slices.ContainsFunc(texts, same) {
+			failure = message
+		}
 	}
-	return nil
+	return failure, texts
 }
 
 // partsTexts returns the non-blank text of a string, a list of parts or a
@@ -1090,6 +1161,16 @@ func stampMCPServer(attrs map[string]any, in hookInput) {
 	}
 	tool[field] = value
 	attrs["tool"] = tool
+}
+
+// stampPluginInfo adds what the plugin itself knows to the hook's attributes:
+// its version and, only in CI, ci="true". A ci field in the event is dropped.
+func stampPluginInfo(attrs map[string]any, cfg Config) {
+	attrs["plugin_version"] = integrationVersion
+	delete(attrs, "ci")
+	if cfg.ci {
+		attrs["ci"] = "true"
+	}
 }
 
 // hookContentFields are the stdin fields that hold what an event is evaluated

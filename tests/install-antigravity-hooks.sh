@@ -43,11 +43,48 @@ for event in ("PreInvocation", "PostInvocation", "Stop"):
 print("merged")
 PY
 
+# A user install leaves the current directory alone.
+mkdir "$TEST_ROOT/empty"
+(cd "$TEST_ROOT/empty" && env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/only-user.json" python3 "$SCRIPT" --user --skip-smoke >/dev/null 2>"$TEST_ROOT/only-user.err")
+[ ! -s "$TEST_ROOT/only-user.err" ] || fail "a user install warned: $(cat "$TEST_ROOT/only-user.err")"
+[ ! -e "$TEST_ROOT/empty/.agents" ] || fail "a user install wrote in the current directory"
+
+# Without a target the hooks go to the user file.
+(cd "$TEST_ROOT/empty" && env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/default.json" python3 "$SCRIPT" --skip-smoke >/dev/null)
+[ -f "$TEST_ROOT/default.json" ] || fail "an install without a target did not write the user file"
+
 WORK="$TEST_ROOT/project"
-env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/unused.json" python3 "$SCRIPT" --workspace "$WORK" --skip-smoke >/dev/null
+env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/unused.json" python3 "$SCRIPT" --workspace "$WORK" --skip-smoke >/dev/null 2>"$TEST_ROOT/alone.err"
 [ -f "$WORK/.agents/hooks.json" ] || fail "workspace hooks.json was not written"
 # --workspace must not also write the user file when --user is absent
 [ ! -f "$TEST_ROOT/unused.json" ] || fail "workspace install also wrote the user file"
+[ ! -s "$TEST_ROOT/alone.err" ] || fail "a workspace-only install warned: $(cat "$TEST_ROOT/alone.err")"
+
+# With the hooks in the user file too, Antigravity evaluates every event twice.
+env TRUSTGUARD_ANTIGRAVITY_HOOKS="$USER_HOOKS" python3 "$SCRIPT" --workspace "$WORK" --skip-smoke >/dev/null 2>"$TEST_ROOT/both.err"
+grep -q 'evaluated twice' "$TEST_ROOT/both.err" || fail "no warning with the hooks in both files"
+env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/new-user.json" python3 "$SCRIPT" --user --workspace "$WORK" --skip-smoke >/dev/null 2>"$TEST_ROOT/new.err"
+grep -q 'evaluated twice' "$TEST_ROOT/new.err" || fail "no warning when one run installs both"
+
+(cd "$WORK" && env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/later-user.json" python3 "$SCRIPT" --user --skip-smoke >/dev/null 2>"$TEST_ROOT/later.err")
+grep -q 'evaluated twice' "$TEST_ROOT/later.err" || fail "no warning when the user install runs second, from the project"
+
+# One file reached by two paths is one entry.
+ln -s "$WORK/.agents/hooks.json" "$TEST_ROOT/linked.json"
+env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/linked.json" python3 "$SCRIPT" --workspace "$WORK" --skip-smoke >/dev/null 2>"$TEST_ROOT/linked.err"
+[ ! -s "$TEST_ROOT/linked.err" ] || fail "warned about a single file: $(cat "$TEST_ROOT/linked.err")"
+
+# Someone else's hooks in the user file are not a duplicate.
+printf '%s\n' '{"existing":{}}' > "$TEST_ROOT/others.json"
+env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/others.json" python3 "$SCRIPT" --workspace "$WORK" --skip-smoke >/dev/null 2>"$TEST_ROOT/others.err"
+[ ! -s "$TEST_ROOT/others.err" ] || fail "warned about hooks that are not TrustGuard's: $(cat "$TEST_ROOT/others.err")"
+
+# An unreadable user file does not break a workspace install.
+for broken in 'not json' 5; do
+    printf '%s' "$broken" > "$TEST_ROOT/broken.json"
+    env TRUSTGUARD_ANTIGRAVITY_HOOKS="$TEST_ROOT/broken.json" python3 "$SCRIPT" --workspace "$WORK" --skip-smoke >/dev/null \
+        || fail "a user file with $broken stopped the workspace install"
+done
 
 # Smoke test, as on a clean machine: the only binary is the versioned one the
 # bootstrap downloads into the bin dir.
