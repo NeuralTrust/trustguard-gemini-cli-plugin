@@ -1,4 +1,4 @@
-.PHONY: build dist test lint install-local uninstall-local install-antigravity release-plan
+.PHONY: build dist test test-dev-release lint install-local uninstall-local install-antigravity release-plan
 
 VERSION ?= dev
 
@@ -9,11 +9,14 @@ build: ## Build the trustguard-gemini-cli hook binary into ./bin/
 dist: ## Cross-compile every release binary into ./dist/ (VERSION=X.Y.Z)
 	@scripts/build-dist.sh $(VERSION)
 
-test: ## Run the test suite
+test: test-dev-release ## Run the test suite
 	go test -race ./cli/
 	sh tests/bootstrap-hook.sh
 	sh tests/install-antigravity-hooks.sh
 	sh tests/antigravity-events.sh
+
+test-dev-release: ## Check release planning and both clients in a temporary repository
+	python3 -B tests/dev-release.py
 
 lint: ## Vet the sources
 	go vet ./cli/

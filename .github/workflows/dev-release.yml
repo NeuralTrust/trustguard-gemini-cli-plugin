@@ -1,0 +1,137 @@
+name: Dev release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**'
+      - '!**/*.md'
+      - '!docs/**'
+      - '!.github/**'
+      # Gemini CLI loads the instructions packaged in SKILL.md.
+      - 'skills/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-release-main
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: '1.26.12'
+  GOTOOLCHAIN: local
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Choose the next Dev version
+        id: plan
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]; then
+            echo "::notice::main has advanced"
+            exit 0
+          fi
+          version="$(python3 scripts/dev-release.py plan "$GITHUB_EVENT_NAME")"
+          if [ -z "$version" ]; then
+            echo "::notice::Skipping a stable release"
+            exit 0
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        if: steps.plan.outputs.version
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: actions/setup-node@v4
+        if: steps.plan.outputs.version
+        with:
+          node-version: 20
+
+      - name: Test the Dev candidate for both clients
+        if: steps.plan.outputs.version
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/dev-release.py prepare "$VERSION"
+          make lint test
+
+  publish:
+    needs: test
+    if: needs.test.outputs.version && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: dev-release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Build, pin and package the candidate
+        run: |
+          set -euo pipefail
+          python3 scripts/dev-release.py prepare "$VERSION"
+          scripts/build-dist.sh "$VERSION"
+          python3 scripts/release.py pin "$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- gemini-extension.json cli/main.go hooks/trustguard-hook.js \
+            managed/macos/gemini-cli.json managed/macos/antigravity.json
+          git commit -m "chore(dev): $VERSION" -m "Dev build of $GITHUB_SHA."
+          python3 scripts/dev-release.py package
+          (cd dist && sha256sum --check SHA256SUMS)
+
+      - name: Sign and verify the checksums
+        env:
+          DEV_SIGNING_KEY: ${{ secrets.DEV_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          : "${DEV_SIGNING_KEY:?Missing dev-release signing key}"
+          openssl dgst -sha256 -sign /dev/stdin -out dist/SHA256SUMS.sig dist/SHA256SUMS <<< "$DEV_SIGNING_KEY"
+          openssl dgst -sha256 -verify docs/dev-signing.pub -signature dist/SHA256SUMS.sig dist/SHA256SUMS
+
+      - name: Publish the prerelease and advance dev
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          main="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+          if [ "$main" != "$GITHUB_SHA" ]; then
+            echo "::notice::main advanced while building"
+            exit 0
+          fi
+          tag="v$VERSION"
+          git tag "$tag"
+          git push origin "refs/tags/$tag"
+          gh release create "$tag" dist/* --verify-tag --prerelease --latest=false \
+            --title "trustguard-gemini-cli $VERSION" \
+            --notes "Gemini CLI and Antigravity Dev build of $GITHUB_SHA. Verify SHA256SUMS.sig before checking SHA256SUMS."
+
+          # Compare every uploaded file, including the archive and signature.
+          gh release download "$tag" --dir "$RUNNER_TEMP/candidate"
+          diff -r dist "$RUNNER_TEMP/candidate"
+          main="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+          if [ "$main" = "$GITHUB_SHA" ]; then
+            git push --force-with-lease origin HEAD:refs/heads/dev
+          else
+            echo "::notice::main advanced during publication, leaving dev unchanged"
+          fi
