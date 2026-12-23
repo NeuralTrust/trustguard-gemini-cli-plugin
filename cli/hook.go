@@ -906,11 +906,15 @@ func printsBlank(r rune) bool {
 
 // primaryLabel names the finding that matters most: an enforced one first, then
 // the highest signal confidence.
+// Controls that did not run found nothing and are skipped.
 func primaryLabel(findings []Finding) string {
 	var best *Finding
 	bestScore := -1.0
 	for i := range findings {
 		f := &findings[i]
+		if f.NotExecuted {
+			continue
+		}
 		score := 0.0
 		if f.Signal != nil {
 			score = f.Signal.Confidence
