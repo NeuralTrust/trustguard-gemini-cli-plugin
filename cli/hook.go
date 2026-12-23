@@ -270,8 +270,8 @@ func evaluateEvent(ctx context.Context, cfg Config, in hookInput, hookAttrs map[
 	req, ok := buildEvaluateRequest(cfg, in, hookAttrs)
 	out := passthrough(in)
 	if ok {
-		if text := chunkedOutput(cfg, in); text != "" {
-			out = evaluateChunks(ctx, cfg, in, req, text)
+		if text, failure := chunkedOutput(cfg, in); text != "" {
+			out = evaluateChunks(ctx, cfg, in, req, text, failure)
 		} else {
 			out = evaluateRequest(ctx, cfg, in, req)
 		}
@@ -316,19 +316,25 @@ func logNoKey(in hookInput) {
 }
 
 // chunkedOutput is the tool output that does not fit in one request, empty when
-// it does.
-func chunkedOutput(cfg Config, in hookInput) string {
-	text := ""
+// it does, and the error Gemini CLI gives next to it.
+func chunkedOutput(cfg Config, in hookInput) (text, failure string) {
 	switch {
 	case in.HookEventName == "AfterTool", in.HookEventName == "PostToolUse":
-		text = strings.Join(toolOutputBlocks(in), "\n\n")
+		var blocks []string
+		if in.HookEventName == "AfterTool" && in.Result == nil {
+			failure, blocks = toolResponseParts(in.ToolResponse)
+		}
+		if len(blocks) == 0 {
+			failure, blocks = "", toolOutputBlocks(in)
+		}
+		text = strings.Join(blocks, "\n\n")
 	case in.toolOutput:
 		text = in.uncheckedToolOutput(cfg.eventEnabled("PostToolUse"))
 	}
-	if len(text) <= cfg.MaxContentBytes {
-		return ""
+	if len(failure)+len(text) <= cfg.MaxContentBytes {
+		return "", ""
 	}
-	return text
+	return text, failure
 }
 
 // toolOutputBlocks is what a finished tool call returned: its result or error,
@@ -349,9 +355,6 @@ func toolOutputBlocks(in hookInput) []string {
 	}
 	return blocks
 }
-
-// commandTool is Antigravity's tool that runs a command.
-const commandTool = "run_command"
 
 // failedCommandRE is the first line Antigravity writes in the result of a command
 // that exited with a code other than 0; such a command has no error. In any other
@@ -380,7 +383,7 @@ func toolFailed(in hookInput) bool {
 		return true
 	}
 	if in.Result != nil {
-		return in.ToolName == commandTool && failedCommandRE.MatchString(*in.Result)
+		return in.ToolName == antigravityShellTool && failedCommandRE.MatchString(*in.Result)
 	}
 	var res toolResponse
 	return json.Unmarshal(in.ToolResponse, &res) == nil && res.Error != nil
@@ -688,33 +691,43 @@ type toolResponse struct {
 // toolResponseBlocks gives one text block per part of tool_response, as TrustGate sends an MCP result.
 // Nothing textual yields nil; an unknown shape stays compact JSON.
 func toolResponseBlocks(raw json.RawMessage) []string {
+	failure, texts := toolResponseParts(raw)
+	// llmContent can be a generic text for the error, so the error goes first.
+	if failure != "" {
+		return append([]string{failure}, texts...)
+	}
+	return texts
+}
+
+// toolResponseParts is the text of a tool_response, one per part, and its error
+// when no part repeats it.
+func toolResponseParts(raw json.RawMessage) (failure string, texts []string) {
 	if len(raw) == 0 {
-		return nil
+		return "", nil
 	}
 	var asString string
 	if err := json.Unmarshal(raw, &asString); err == nil {
-		return nonBlank([]string{asString})
+		return "", nonBlank([]string{asString})
 	}
 	var res toolResponse
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return nonBlank([]string{strings.TrimSpace(string(raw))})
+		return "", nonBlank([]string{strings.TrimSpace(string(raw))})
 	}
 	if res.LLMContent == nil && res.ReturnDisplay == nil && res.Error == nil {
-		return nonBlank([]string{strings.TrimSpace(string(raw))})
+		return "", nonBlank([]string{strings.TrimSpace(string(raw))})
 	}
-	texts := partsTexts(res.LLMContent)
+	texts = partsTexts(res.LLMContent)
 	if len(texts) == 0 {
 		texts = partsTexts(res.ReturnDisplay)
 	}
-	// llmContent can be a generic text for the error, so the error goes first.
 	if res.Error != nil {
 		message := strings.TrimSpace(res.Error.Message)
 		same := func(text string) bool { return strings.TrimSpace(text) == message }
 		if message != "" && !slices.ContainsFunc(texts, same) {
-			texts = append([]string{message}, texts...)
+			failure = message
 		}
 	}
-	return texts
+	return failure, texts
 }
 
 // partsTexts returns the non-blank text of a string, a list of parts or a

@@ -38,9 +38,14 @@ type textChunk struct {
 // splitChunks cuts text into at most maxChunks overlapping pieces of up to size
 // bytes, at a line start when there is one near. rest is what they leave out.
 func splitChunks(text string, size int) (chunks []textChunk, rest string) {
+	return splitUpTo(text, size, maxChunks)
+}
+
+// splitUpTo is splitChunks with another maximum of pieces.
+func splitUpTo(text string, size, most int) (chunks []textChunk, rest string) {
 	overlap := min(chunkOverlap, size/8)
 	start := 0
-	for len(chunks) < maxChunks {
+	for len(chunks) < most {
 		end := runeStart(text, start+size)
 		if end <= start {
 			_, n := utf8.DecodeRuneInString(text[start:])
@@ -120,12 +125,21 @@ func commonSuffix(a, b string) int {
 
 // evaluateChunks evaluates an output over max_content_bytes piece by piece and
 // answers for the whole. A blocked piece blocks it. A piece that could not be
-// evaluated applies fail_mode, and what the others found still counts.
-func evaluateChunks(ctx context.Context, cfg Config, in hookInput, base EvaluateRequest, text string) hookOutput {
+// evaluated applies fail_mode, and what the others found still counts. failure,
+// the error Gemini CLI gives next to the output, goes in pieces of its own: those
+// the output leaves unused and one more, so it takes none of its room. Gemini CLI
+// replaces no result, so a joined text goes without it.
+func evaluateChunks(ctx context.Context, cfg Config, in hookInput, base EvaluateRequest, text, failure string) hookOutput {
 	chunks, rest := splitChunks(text, cfg.MaxContentBytes)
+	outputs, left := len(chunks), len(rest)
+	if failure != "" {
+		pieces, over := splitUpTo(failure, cfg.MaxContentBytes, maxChunks+1-outputs)
+		left += len(over)
+		chunks = append(chunks, pieces...)
+	}
 	closed := cfg.FailMode == "closed" && enforcesFailClosed(in)
-	if rest != "" {
-		err := fmt.Errorf("%w: %d bytes of tool output, the last %d left out", errTooLarge, len(text), len(rest))
+	if left > 0 {
+		err := fmt.Errorf("%w: %d bytes of tool output, %d left out", errTooLarge, len(text)+len(failure), left)
 		if closed {
 			return failModeOutput(cfg, in, err)
 		}
@@ -171,7 +185,7 @@ func evaluateChunks(ctx context.Context, cfg Config, in hookInput, base Evaluate
 	}
 	if merged.fromTransform {
 		merged.transformed = nil
-		if whole, ok := stitchChunks(chunks, masked, rest); ok && readable {
+		if whole, ok := stitchChunks(chunks[:outputs], masked[:outputs], rest); ok && readable {
 			merged.transformed = toolResultPayload([]string{whole}, false)
 		}
 	}
@@ -187,7 +201,8 @@ func runChunks(ctx context.Context, cfg Config, in hookInput, base EvaluateReque
 	verdicts, errs := make([]verdict, len(chunks)), make([]error, len(chunks))
 	next := make(chan int)
 	var wg sync.WaitGroup
-	for range min(chunkParallel, len(chunks)) {
+	// An error beside the most chunks there can be gets a worker more, not a round more.
+	for range min(chunkParallel+(len(chunks)-1)/maxChunks, len(chunks)) {
 		wg.Go(func() {
 			for i := range next {
 				res, err := client.Evaluate(ctx, chunkRequest(base, in, chunks[i].text, i+1, len(chunks)))

@@ -128,6 +128,10 @@ A failure is sent even without text; an empty result is not. Only `AfterTool` an
 `PostToolUse` mark it: with `PostToolUse` turned off, Antigravity's failures are
 still evaluated on `PreInvocation`, but do not count as failures.
 
+Gemini CLI gives its hooks no id for a tool call, so TrustGuard cannot tell which
+call a failure belongs to. There, a call that fails every time is stopped as any
+other repeated call, not earlier.
+
 ### Large tool outputs
 
 A tool output over `max_content_bytes` is checked whole, in up to 16 overlapping
@@ -140,6 +144,9 @@ chunks, four at a time:
 - If a chunk fails, time runs out (25 seconds for each hook run) or the output needs
   more than 16 chunks (about 4 MB by default), `fail_mode` applies. `open` lets the
   unchecked part through, logs it, and still applies what the other chunks found.
+- The error that Gemini CLI gives next to an output takes no room from it. It has the
+  chunks that the output leaves unused and one more, so there can be 17 chunks, five
+  at a time.
 - Each chunk is one evaluation in TrustGuard: it counts toward the rate limit and
   has its own activity entry. The chunks share `session_id` and carry their position
   in `attributes.gemini_cli.chunk` or `attributes.antigravity.chunk`.
