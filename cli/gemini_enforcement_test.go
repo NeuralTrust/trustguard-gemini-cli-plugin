@@ -11,15 +11,20 @@ import (
 	"testing"
 )
 
-func TestMaskBlocksByDefault(t *testing.T) {
+// transform_action does not decide: a mask without a payload to apply is a deny.
+func TestMaskBlocksWhateverTheTransformAction(t *testing.T) {
 	srv, _ := stubGuard(t, EvaluateResponse{Status: "transform"})
 	for name, input := range map[string]map[string]any{
 		"prompt": {"hook_event_name": "BeforeAgent", "prompt": "my card is 4111"},
 		"tool":   {"hook_event_name": "BeforeTool", "tool_name": "write_file", "tool_input": map[string]any{"content": "4111"}},
 		"result": {"hook_event_name": "AfterTool", "tool_name": "read_file", "tool_response": map[string]any{"llmContent": "4111"}},
 	} {
-		if out := invokeHook(t, testConfig(srv.URL), input); out.Decision != permissionDeny || out.Reason == "" {
-			t.Errorf("%s: want a deny with its reason, got %+v", name, out)
+		for _, action := range []string{"", "ask", "allow", "deny"} {
+			cfg := testConfig(srv.URL)
+			cfg.TransformAction = action
+			if out := invokeHook(t, cfg, input); out.Decision != permissionDeny || out.Reason == "" {
+				t.Errorf("%s, %q: want a deny with its reason, got %+v", name, action, out)
+			}
 		}
 	}
 }

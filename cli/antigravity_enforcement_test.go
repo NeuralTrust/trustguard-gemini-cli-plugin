@@ -41,7 +41,7 @@ func TestAntigravityPromptFollowsTheRule(t *testing.T) {
 		"report":                      {response: EvaluateResponse{Status: "report"}},
 		"allow":                       {response: EvaluateResponse{Status: "allow"}},
 		"transform cannot be applied": {response: EvaluateResponse{Status: "transform"}, blocked: true},
-		"transform with allow":        {response: EvaluateResponse{Status: "transform"}, transform: "allow"},
+		"transform with allow":        {response: EvaluateResponse{Status: "transform"}, transform: "allow", blocked: true},
 		"transform with deny":         {response: EvaluateResponse{Status: "transform"}, transform: "deny", blocked: true},
 		"block with enforcement off":  {response: blockResponse("jailbreak", "x"), enforcement: "off"},
 		"block with unknown settings": {response: blockResponse("jailbreak", "x"), enforcement: "nonsense", blocked: true},
@@ -118,7 +118,7 @@ func TestAntigravityToolResultFollowsTheRule(t *testing.T) {
 		"transform":                   {response: EvaluateResponse{Status: "transform", TransformedPayload: masked("token=[MASKED]")}, want: "token=[MASKED]"},
 		"transform with allow":        {response: EvaluateResponse{Status: "transform", TransformedPayload: masked("token=[MASKED]")}, action: "allow", want: "token=[MASKED]"},
 		"transform to nothing":        {response: EvaluateResponse{Status: "transform", TransformedPayload: masked("")}, want: ""},
-		"transform with deny":         {response: EvaluateResponse{Status: "transform", TransformedPayload: masked("x")}, action: "deny", withheld: true},
+		"transform with deny":         {response: EvaluateResponse{Status: "transform", TransformedPayload: masked("x")}, action: "deny", want: "x"},
 		"transform without a payload": {response: EvaluateResponse{Status: "transform"}, withheld: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -422,5 +422,15 @@ func TestAntigravityChecksToolOutputBeforeAnUnreadablePrompt(t *testing.T) {
 	})
 	if got := evaluatedText(t, captured); got != "tool failed" || out.TerminationBehavior != "terminate" {
 		t.Fatalf("evaluated %q, answered %+v", got, out)
+	}
+}
+
+func TestAntigravityMaskedReplyEndsTheTurn(t *testing.T) {
+	srv, _ := stubGuard(t, EvaluateResponse{Status: "transform"})
+	out := invokeHookEvent(t, antigravityConfig(srv.URL), "PostInvocation", map[string]any{
+		"conversationId": "c", "transcriptPath": writeTranscript(t, `{"type":"PLANNER_RESPONSE","content":"the reply"}`+"\n"),
+	})
+	if out.TerminationBehavior != "terminate" {
+		t.Fatalf("a masked reply must end the turn, got %+v", out)
 	}
 }

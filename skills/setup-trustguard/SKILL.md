@@ -88,9 +88,9 @@ Expected: `{"decision":"deny","reason":"TrustGuard blocked this action"}`.
 
 ## Notes
 
-- A rule that masks blocks the prompt or tool call and withholds the result:
-  the hooks cannot rewrite them. `transform_action: "ask"` or `"allow"` changes
-  that; see the README.
+- A rule that masks is applied where the host can rewrite the content (Gemini
+  CLI MCP and file tool arguments, Antigravity results) and denied otherwise,
+  shell commands included; see the README.
 - With `fail_mode: "closed"`, an event is also denied when there is no API key
   or the binary is not installed yet.
 - Attribution sends the signed-in Google account

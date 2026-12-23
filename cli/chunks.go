@@ -161,7 +161,7 @@ func evaluateChunks(ctx context.Context, cfg Config, in hookInput, base Evaluate
 	if noKey == len(chunks) {
 		return noKeyOutput(cfg, in)
 	}
-	if merged.permission != permissionDeny && failed != nil {
+	if !isBlock(merged) && failed != nil {
 		if closed {
 			return failModeOutput(cfg, in, failed)
 		}
@@ -199,7 +199,7 @@ func runChunks(ctx context.Context, cfg Config, in hookInput, base EvaluateReque
 					continue
 				}
 				verdicts[i] = applyVerdict(cfg, res)
-				if verdicts[i].permission == permissionDeny {
+				if isBlock(verdicts[i]) || (verdicts[i].fromTransform && in.HookEventName != "PostToolUse") {
 					cancel()
 				}
 			}
@@ -249,7 +249,7 @@ func strongerVerdict(a, b verdict) verdict {
 
 func verdictRank(v verdict) int {
 	switch {
-	case v.permission == permissionDeny:
+	case isBlock(v):
 		return 3
 	case v.fromTransform:
 		return 2
