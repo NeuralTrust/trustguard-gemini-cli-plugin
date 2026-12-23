@@ -386,7 +386,6 @@ func TestChunksStopTheTurnWhenOneAsks(t *testing.T) {
 		}
 		maskAnswer(text, w)
 	})
-	cfg.TransformAction = "allow"
 	step, _ := json.Marshal(map[string]any{"type": "GENERIC", "content": "", "error": numberedLines(100) + chunkSecret})
 	out := invokeHookEvent(t, cfg, "PreInvocation", map[string]any{
 		"conversationId": "c", "rootConversationId": "c", "invocationNum": 1,
@@ -510,9 +509,8 @@ func TestAfterToolChunksIgnoreAGateAsk(t *testing.T) {
 			reply(w, EvaluateResponse{Status: "ask"})
 			return
 		}
-		maskAnswer(text, w)
+		reply(w, EvaluateResponse{Status: "allow"})
 	})
-	cfg.TransformAction = "allow"
 	if out := afterTool(t, cfg, map[string]any{"llmContent": numberedLines(100) + chunkSecret}); out.Decision != "" {
 		t.Fatalf("got %+v", out)
 	}

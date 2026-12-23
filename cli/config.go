@@ -27,10 +27,9 @@ type Config struct {
 	// FailMode decides the verdict when TrustGuard is unreachable or errors:
 	// "open" allows, "closed" denies.
 	FailMode string `json:"fail_mode"`
-	// TransformAction maps a `transform` verdict (DLP found PII/secrets; hooks
-	// cannot rewrite a prompt or a tool call): "deny", "ask" or "allow". The
-	// default is "deny" for Gemini CLI. For Antigravity it is "ask", which there
-	// blocks the prompt, confirms the tool call and masks the result.
+	// TransformAction is still parsed so existing config files load, but a mask
+	// (`transform`) verdict ignores it: it is applied where the host can rewrite
+	// the content and denied otherwise.
 	TransformAction string `json:"transform_action"`
 	// ReportNotice attaches a user-visible warning when findings are report-only.
 	ReportNotice *bool `json:"report_notice"`

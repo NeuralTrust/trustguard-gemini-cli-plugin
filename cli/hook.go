@@ -96,8 +96,9 @@ type hookOutput struct {
 	// OverwriteResult replaces a finished tool's output before the model reads
 	// it. A pointer, so an empty replacement is still sent.
 	OverwriteResult *string `json:"overwriteResult,omitempty"`
-	// No "overwrite": the hook never rewrites tool arguments from the
-	// server's answer, so what the developer approves is what runs.
+	// Overwrite is merged into Antigravity's tool arguments before the tool
+	// runs; it carries a mask only.
+	Overwrite map[string]any `json:"overwrite,omitempty"`
 }
 
 type injectStep struct {
@@ -113,6 +114,8 @@ type injectedErrorMsg struct {
 type hookSpecificOutput struct {
 	HookEventName     string `json:"hookEventName"`
 	AdditionalContext string `json:"additionalContext,omitempty"`
+	// ToolInput is merged over Gemini CLI's tool arguments (BeforeTool); it carries a mask only.
+	ToolInput map[string]any `json:"tool_input,omitempty"`
 }
 
 const (
@@ -722,14 +725,8 @@ func applyVerdict(cfg Config, res *EvaluateResponse) verdict {
 		if reason != "" {
 			msg = "TrustGuard detected sensitive data: " + reason
 		}
-		permission := permissionAsk
-		switch cfg.TransformAction {
-		case "deny":
-			permission = permissionDeny
-		case "allow":
-			permission = permissionAllow
-		}
-		return verdict{permission: permission, userMessage: msg, fromTransform: true, transformed: res.TransformedPayload, reason: reason}
+		// A mask is applied where the event can rewrite content, denied otherwise.
+		return verdict{permission: permissionDeny, userMessage: msg, fromTransform: true, transformed: res.TransformedPayload, reason: reason}
 	case "ask":
 		return verdict{permission: permissionAsk, userMessage: askApprovalMessage}
 	case "report":
@@ -853,15 +850,18 @@ func toHookOutput(cfg Config, in hookInput, v verdict) hookOutput {
 		return out
 
 	case "BeforeTool", "PreToolUse":
+		if v.fromTransform {
+			if out, ok := maskedToolCall(in, v.transformed); ok {
+				return out
+			}
+		}
 		switch v.permission {
 		case permissionDeny:
 			return hookOutput{Decision: permissionDeny, Reason: firstNonEmpty(v.userMessage, blockedMessage)}
 		case permissionAsk:
 			// Gemini CLI forces its confirmation prompt on decision "ask"
 			// and shows systemMessage beside it. Antigravity "ask" is cached
-			// by Always Allow, so a policy ask uses force_ask. The developer
-			// approves the original arguments: a transformed payload is never
-			// applied, so the server cannot change the command that runs.
+			// by Always Allow, so a policy ask uses force_ask.
 			// Antigravity's hook output has no systemMessage (agy rejects
 			// the whole answer on an unknown field), so reason carries it.
 			msg := firstNonEmpty(v.userMessage, askApprovalMessage)
@@ -871,12 +871,6 @@ func toHookOutput(cfg Config, in hookInput, v verdict) hookOutput {
 			return hookOutput{Decision: permissionAsk, SystemMessage: msg}
 		}
 		if in.HookEventName == "PreToolUse" {
-			// transform_action allow used to run the rewritten command with
-			// no prompt. A rewrite of executed arguments is never applied;
-			// the developer confirms the original command instead.
-			if v.fromTransform && overwriteArgs(in, v.transformed) != nil {
-				return hookOutput{Decision: permissionForceAsk, Reason: v.userMessage + ". TrustGuard does not rewrite commands; approve the original command or cancel it."}
-			}
 			return hookOutput{Decision: permissionAllow}
 		}
 		out := hookOutput{}
@@ -928,7 +922,7 @@ func toHookOutput(cfg Config, in hookInput, v verdict) hookOutput {
 		}}}
 
 	case "PostInvocation":
-		if v.permission == permissionDeny && cfg.endsBlockedReply() {
+		if isBlock(v) && cfg.endsBlockedReply() {
 			msg := "TrustGuard blocked this reply"
 			if v.reason != "" {
 				msg += ": " + v.reason
@@ -962,9 +956,9 @@ func endTurn(msg string) hookOutput {
 	}
 }
 
-// promptBlocked includes an ask, from a rule or from a mask with
-// transform_action ask: a prompt can be neither confirmed nor rewritten here,
-// and letting it through would ignore the rule.
+// promptBlocked includes an ask: a prompt can be neither confirmed nor
+// rewritten here, and letting it through would ignore the rule. A mask is a
+// deny, so it blocks too.
 func promptBlocked(v verdict) bool {
 	return v.permission == permissionDeny || v.permission == permissionAsk
 }
@@ -989,7 +983,7 @@ func replaceToolResult(in hookInput, v verdict) hookOutput {
 	if in.Result == nil || !(v.permission == permissionDeny || v.fromTransform) {
 		return hookOutput{}
 	}
-	if v.fromTransform && v.permission != permissionDeny {
+	if v.fromTransform {
 		if masked, ok := maskedToolResult(v.transformed); ok {
 			return hookOutput{OverwriteResult: &masked}
 		}
@@ -1024,7 +1018,31 @@ func firstNonEmpty(values ...string) string {
 }
 
 func afterToolUntrusted(v verdict) bool {
-	return v.permission == permissionDeny || (v.permission == permissionAsk && v.fromTransform)
+	return v.permission == permissionDeny
+}
+
+// isBlock is a deny from a rule or fail_mode, not a mask.
+func isBlock(v verdict) bool {
+	return v.permission == permissionDeny && !v.fromTransform
+}
+
+// maskedToolCall applies a mask to the tool call: Gemini CLI merges tool_input
+// over the arguments, Antigravity merges overwrite (run_command only). ok is
+// false when the payload holds no arguments to apply, and the call is denied.
+func maskedToolCall(in hookInput, payload map[string]any) (hookOutput, bool) {
+	if in.HookEventName == "PreToolUse" {
+		args := overwriteArgs(in, payload)
+		if args == nil {
+			return hookOutput{}, false
+		}
+		return hookOutput{Decision: permissionAllow, Overwrite: args}, true
+	}
+	params, _ := payload["params"].(map[string]any)
+	args, ok := params["arguments"].(map[string]any)
+	if !ok {
+		return hookOutput{}, false
+	}
+	return hookOutput{HookSpecificOutput: &hookSpecificOutput{HookEventName: "BeforeTool", ToolInput: args}}, true
 }
 
 func stampUserEmail(attrs map[string]any, email string) {

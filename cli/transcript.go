@@ -196,28 +196,23 @@ func stepBody(obj map[string]any) string {
 	return ""
 }
 
-// overwriteArgs is the tool-arg rewrite a transform asks for. The hook never
-// applies it: a non-nil result only means the server tried to change
-// arguments that are executed.
+// overwriteArgs is the masked command of an Antigravity run_command call, as
+// the arguments to merge over it. nil for any other tool or an empty command.
 func overwriteArgs(in hookInput, payload map[string]any) map[string]any {
-	if len(payload) == 0 {
+	if in.ToolName != antigravityShellTool || in.mcp != nil {
 		return nil
 	}
-	// Tool calls are sent as MCP tools/call, so a transform comes back with
-	// the rewritten arguments under params.arguments.
+	// Tool calls are sent as MCP tools/call, so a mask comes back with the
+	// arguments under params.arguments.
 	if params, ok := payload["params"].(map[string]any); ok {
 		if args, ok := params["arguments"].(map[string]any); ok {
 			payload = args
 		}
 	}
-	if _, ok := payload["CommandLine"]; ok {
-		return payload
-	}
-	if cmd, ok := payload["input"].(string); ok && strings.TrimSpace(cmd) != "" && in.ToolName == antigravityShellTool {
-		return map[string]any{"CommandLine": cmd}
-	}
-	if cmd, ok := payload["command"].(string); ok && strings.TrimSpace(cmd) != "" && in.ToolName == antigravityShellTool {
-		return map[string]any{"CommandLine": cmd}
+	for _, key := range []string{"CommandLine", "input", "command"} {
+		if cmd, ok := payload[key].(string); ok && strings.TrimSpace(cmd) != "" {
+			return map[string]any{"CommandLine": cmd}
+		}
 	}
 	return nil
 }
