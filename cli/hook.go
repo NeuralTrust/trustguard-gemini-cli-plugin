@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -1086,16 +1087,20 @@ func stampMCPServer(attrs map[string]any, in hookInput) {
 // unclipped, and no detector reads attributes, so DLP would never mask it.
 var hookContentFields = []string{"prompt", "tool_input", "tool_response", "lastUserInput", "result", "error"}
 
+// hookLocalFields are paths of Gemini CLI's and Antigravity's own files. They carry the person's user name and nothing reads them.
+var hookLocalFields = []string{"transcript_path", "transcriptPath", "artifactDirectoryPath"}
+
 // hookAttributes is the stdin JSON as a map so every field Gemini CLI or
 // Antigravity sent (including ones this binary does not decode) travels in
-// attributes.gemini_cli or attributes.antigravity, except the content fields:
-// hookContentFields and Antigravity's toolCall.args (its toolCall.name stays).
+// attributes.gemini_cli or attributes.antigravity, except hookLocalFields and
+// the content fields: hookContentFields and Antigravity's toolCall.args (its
+// toolCall.name stays).
 func hookAttributes(raw json.RawMessage) map[string]any {
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
 		return map[string]any{}
 	}
-	for _, field := range hookContentFields {
+	for _, field := range slices.Concat(hookContentFields, hookLocalFields) {
 		delete(m, field)
 	}
 	// Gemini CLI's native MCP context can hold the server's address, or the
