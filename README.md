@@ -118,7 +118,7 @@ read the failure from there, not from the text.
 
 - Gemini CLI: `tool_response` has an `error`. A shell command that exits with a
   code other than 0 has none, so it is not marked.
-- Antigravity: `error` has text, or `result` starts with
+- Antigravity: `error` has text, or the `result` of `run_command` starts with
   `Command exited with code N` and N is not 0. A call denied by a permission or a
   hook did not run, so `PostToolUse` does not send it. If its message is in the
   transcript, the next `PreInvocation` checks it like any other tool error,

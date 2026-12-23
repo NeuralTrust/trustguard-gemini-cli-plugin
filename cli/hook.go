@@ -350,8 +350,12 @@ func toolOutputBlocks(in hookInput) []string {
 	return blocks
 }
 
+// commandTool is Antigravity's tool that runs a command.
+const commandTool = "run_command"
+
 // failedCommandRE is the first line Antigravity writes in the result of a command
-// that exited with a code other than 0; such a command has no error.
+// that exited with a code other than 0; such a command has no error. In any other
+// tool's result the line is what the tool read.
 var failedCommandRE = regexp.MustCompile(`^Command exited with code -?[1-9]`)
 
 // notRunErrors start the error Antigravity gives for a call that never ran:
@@ -376,7 +380,7 @@ func toolFailed(in hookInput) bool {
 		return true
 	}
 	if in.Result != nil {
-		return failedCommandRE.MatchString(*in.Result)
+		return in.ToolName == commandTool && failedCommandRE.MatchString(*in.Result)
 	}
 	var res toolResponse
 	return json.Unmarshal(in.ToolResponse, &res) == nil && res.Error != nil

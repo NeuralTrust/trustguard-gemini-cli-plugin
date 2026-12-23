@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -49,6 +50,7 @@ func TestAntigravityResultReachesTrustGuard(t *testing.T) {
 		"failed tool":    {capturedFailedEdit, "target content not found in the file; the Target must exactly match existing file text, including whitespace", "edit_file", 14, true},
 		"failed command": {capturedFailedCommand, capturedEvent(t, capturedFailedCommand)["result"].(string), "run_command", 16, true},
 		"command":        {capturedCommand, "Command exited with code 0.\n\nCommand output:\nmarker\r\n", "run_command", 2, nil},
+		"read of a log":  {strings.ReplaceAll(capturedFailedCommand, "run_command", "view_file"), capturedEvent(t, capturedFailedCommand)["result"].(string), "view_file", 16, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, captured := stubGuard(t, EvaluateResponse{Status: "allow"})
@@ -79,11 +81,14 @@ func TestToolFailed(t *testing.T) {
 		"error":                         {`{"error":"boom","result":""}`, true},
 		"blank error":                   {`{"error":" \n","result":"ok"}`, false},
 		"error without result":          {`{"error":"permission denied"}`, true},
-		"exit code 1":                   {`{"result":"Command exited with code 1.\n\nx"}`, true},
-		"exit code 130":                 {`{"result":"Command exited with code 130."}`, true},
-		"negative exit code":            {`{"result":"Command exited with code -1."}`, true},
-		"exit code 0":                   {`{"result":"Command exited with code 0.\n\nx"}`, false},
-		"exit code in the output":       {`{"result":"Command exited with code 0.\n\nCommand output:\nCommand exited with code 1."}`, false},
+		"exit code 1":                   {`{"tool_name":"run_command","result":"Command exited with code 1.\n\nx"}`, true},
+		"exit code 130":                 {`{"tool_name":"run_command","result":"Command exited with code 130."}`, true},
+		"negative exit code":            {`{"tool_name":"run_command","result":"Command exited with code -1."}`, true},
+		"exit code 0":                   {`{"tool_name":"run_command","result":"Command exited with code 0.\n\nx"}`, false},
+		"exit code in the output":       {`{"tool_name":"run_command","result":"Command exited with code 0.\n\nCommand output:\nCommand exited with code 1."}`, false},
+		"exit code another tool read":   {`{"tool_name":"mcp_logs_read","result":"Command exited with code 1.\n\nx"}`, false},
+		"exit code of an unnamed tool":  {`{"result":"Command exited with code 1.\n\nx"}`, false},
+		"another tool's error":          {`{"tool_name":"mcp_logs_read","error":"boom","result":""}`, true},
 		"empty result":                  {`{"result":""}`, false},
 		"neither error nor result":      {`{}`, false},
 		"Gemini CLI error":              {`{"tool_response":{"llmContent":"x","error":{"message":"boom"}}}`, true},
