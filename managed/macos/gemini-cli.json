@@ -1,0 +1,45 @@
+{
+  "hooks": {
+    "BeforeAgent": [
+      {
+        "hooks": [
+          {
+            "name": "trustguard-prompt",
+            "type": "command",
+            "command": "sh \"/Library/Application Support/TrustGuard/gemini-cli-dev/releases/0.1.10-dev.1/trustguard-hook.sh\"",
+            "timeout": 30000,
+            "description": "TrustGuard evaluating prompt"
+          }
+        ]
+      }
+    ],
+    "BeforeTool": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "name": "trustguard-tool-call",
+            "type": "command",
+            "command": "sh \"/Library/Application Support/TrustGuard/gemini-cli-dev/releases/0.1.10-dev.1/trustguard-hook.sh\"",
+            "timeout": 30000,
+            "description": "TrustGuard evaluating tool call"
+          }
+        ]
+      }
+    ],
+    "AfterTool": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "name": "trustguard-tool-result",
+            "type": "command",
+            "command": "sh \"/Library/Application Support/TrustGuard/gemini-cli-dev/releases/0.1.10-dev.1/trustguard-hook.sh\"",
+            "timeout": 30000,
+            "description": "TrustGuard evaluating tool result"
+          }
+        ]
+      }
+    ]
+  }
+}

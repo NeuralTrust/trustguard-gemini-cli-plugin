@@ -1,0 +1,49 @@
+{
+  "trustguard": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"/Library/Application Support/TrustGuard/antigravity-dev/releases/0.1.10-dev.1/trustguard-hook.sh\" PreToolUse",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"/Library/Application Support/TrustGuard/antigravity-dev/releases/0.1.10-dev.1/trustguard-hook.sh\" PostToolUse",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "sh \"/Library/Application Support/TrustGuard/antigravity-dev/releases/0.1.10-dev.1/trustguard-hook.sh\" PreInvocation",
+        "timeout": 30
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "sh \"/Library/Application Support/TrustGuard/antigravity-dev/releases/0.1.10-dev.1/trustguard-hook.sh\" PostInvocation",
+        "timeout": 30
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "sh \"/Library/Application Support/TrustGuard/antigravity-dev/releases/0.1.10-dev.1/trustguard-hook.sh\" Stop",
+        "timeout": 30
+      }
+    ]
+  }
+}
