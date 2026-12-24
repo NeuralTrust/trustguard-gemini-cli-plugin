@@ -351,6 +351,14 @@ then downloads the pinned release. When it cannot run the binary it follows
 reads as allow, and `closed` denies with the reason. Antigravity's events are
 always allowed.
 
+## Branching strategy
+
+Branch from `main` and open pull requests against `main`. The
+[Dev release workflow](.github/workflows/dev-release.yml) updates `dev`
+after verifying a pilot build. Never target `dev` with a pull request or
+merge it back into `main`. To ship a stable build, review the changes
+since the pilot and merge the separate `release/vX.Y.Z` PR into `main`.
+
 ## Releasing the binary
 
 `main` requires a pull request, so the **Release** workflow never writes to it.
@@ -371,6 +379,51 @@ workflow; raise it together with the `go` directive in `go.mod`.
 The first push to `main` finds `0.1.0` pinned with empty checksums and no tag,
 so the publish job fails verification and pushes `release/v0.1.0` with the
 real checksums. Merging that pull request publishes `v0.1.0`.
+
+## Signed Dev builds
+
+Each eligible push to `main` builds `vX.Y.Z-dev.N` for Gemini CLI and
+Antigravity. Stable release merges and changes confined to Markdown,
+`docs/` or `.github/` are skipped. Packaged skills under `skills/` still
+trigger builds. To rebuild, select **Actions → Dev release → Run workflow**
+on `main` after any pending stable release has been tagged.
+
+The workflow signs `SHA256SUMS`, publishes a prerelease with Latest disabled
+and compares the uploaded files with the originals. It advances `dev` only
+if the files match and `main` still points to the tested commit. Stable
+release planning ignores Dev tags. Keep `GO_VERSION` identical in both
+release workflows and run `make test-dev-release` to check the pins,
+release planning and packaging.
+
+### Verify a pilot build
+
+1. Select the `vX.Y.Z-dev.N` tag pointing at the current `dev` commit.
+   A more recent prerelease may have failed verification.
+2. Download all release assets into an empty directory. Verify the signature
+   with an independently pinned copy of the [Dev public key](docs/dev-signing.pub),
+   then check the files.
+
+   ```sh
+   openssl dgst -sha256 -verify /path/to/dev-signing.pub -signature SHA256SUMS.sig SHA256SUMS &&
+     shasum -a 256 -c SHA256SUMS
+   ```
+
+3. Confirm the signed list covers six binaries, `*_plugin.tar.gz` and
+   `*_build.json`. The archive contains the Gemini CLI extension, Antigravity
+   installer, managed macOS launcher and both clients' hook definitions.
+   Match `version` and `commit` in the build metadata to the selected tag and
+   `dev` commit. The `source` field identifies the original commit on `main`.
+
+### Key rotation and rollback
+
+Restrict the `dev-release` environment to `main` and store the matching
+private key as `DEV_SIGNING_KEY` there. To rotate it, pause the workflow,
+distribute the new public key, update the checked-in key and environment
+secret, then run a manual build. Keep the previous public key for rollback.
+
+If publication fails, rerun from current `main`. Each pushed tag reserves
+its number. To roll back, pause updates and pin the hook definitions,
+launcher and binary together to a previously verified tag and commit.
 
 ## Verify
 
