@@ -352,7 +352,7 @@ func TestChunkRequestsCarryTheirPosition(t *testing.T) {
 	}
 }
 
-func TestChunksKeepTheReasonOfABlock(t *testing.T) {
+func TestChunksKeepABlock(t *testing.T) {
 	cfg, calls := chunkGuard(t, 1024, func(text string, w http.ResponseWriter) {
 		if !strings.Contains(text, chunkSecret) {
 			time.Sleep(50 * time.Millisecond)
@@ -361,7 +361,7 @@ func TestChunksKeepTheReasonOfABlock(t *testing.T) {
 	})
 	cfg.FailMode = "closed"
 	out := postResult(t, cfg, chunkSecret+numberedLines(400))
-	if !withheld(out) || !strings.Contains(*out.OverwriteResult, "secret") {
+	if !withheld(out) || !strings.Contains(*out.OverwriteResult, blockedResultMessage) {
 		t.Fatalf("got %+v", out)
 	}
 	if calls.Load() > chunkParallel+1 {

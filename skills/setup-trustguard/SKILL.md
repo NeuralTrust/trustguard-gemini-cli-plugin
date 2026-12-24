@@ -93,8 +93,8 @@ Expected: `{}` (allow). A quick block test (needs `code_sanitation` enabled):
 echo '{"hook_event_name":"BeforeTool","tool_name":"run_shell_command","tool_input":{"command":"rm -rf /"},"session_id":"sess_test"}' | trustguard-gemini-cli hook
 ```
 
-Expected: `"decision":"deny"` with `TrustGuard blocked this action:`
-followed by TrustGuard's reason, or the detector when it gives none.
+Expected: `"decision":"deny"` with `TrustGuard blocked this action`, followed
+by TrustGuard's reason when it gives one.
 
 ## Notes
 
