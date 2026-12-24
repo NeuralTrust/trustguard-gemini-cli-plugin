@@ -352,7 +352,7 @@ func TestChunkRequestsCarryTheirPosition(t *testing.T) {
 	}
 }
 
-func TestChunksKeepTheReasonOfABlock(t *testing.T) {
+func TestChunksKeepABlock(t *testing.T) {
 	cfg, calls := chunkGuard(t, 1024, func(text string, w http.ResponseWriter) {
 		if !strings.Contains(text, chunkSecret) {
 			time.Sleep(50 * time.Millisecond)
@@ -361,7 +361,7 @@ func TestChunksKeepTheReasonOfABlock(t *testing.T) {
 	})
 	cfg.FailMode = "closed"
 	out := postResult(t, cfg, chunkSecret+numberedLines(400))
-	if !withheld(out) || !strings.Contains(*out.OverwriteResult, "secret") {
+	if !withheld(out) || !strings.Contains(*out.OverwriteResult, blockedResultMessage) {
 		t.Fatalf("got %+v", out)
 	}
 	if calls.Load() > chunkParallel+1 {
@@ -607,5 +607,22 @@ func TestAfterToolChunksCarryTheToolCall(t *testing.T) {
 	afterTool(t, cfg, map[string]any{"llmContent": numberedLines(300)})
 	if parts.Load() < 2 {
 		t.Fatalf("%d chunks", parts.Load())
+	}
+}
+
+// The stricter chunk explains the answer, whichever comes first.
+func TestStrongerVerdictSaysWhy(t *testing.T) {
+	ask := verdict{permission: permissionAsk, reason: "Payroll data needs approval."}
+	mask := verdict{permission: permissionDeny, fromTransform: true, label: "secret (dlp)"}
+	block := verdict{permission: permissionDeny, reason: "Payroll data is not allowed."}
+	ordered := []verdict{{permission: permissionAllow}, ask, mask, block}
+	for i, weak := range ordered {
+		for _, strong := range ordered[i+1:] {
+			for _, got := range []verdict{strongerVerdict(weak, strong), strongerVerdict(strong, weak)} {
+				if got.permission != strong.permission || got.why() != strong.why() {
+					t.Errorf("%q over %q: got %+v", strong.why(), weak.why(), got)
+				}
+			}
+		}
 	}
 }

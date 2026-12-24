@@ -253,17 +253,12 @@ func chunkRequest(base EvaluateRequest, in hookInput, text string, index, total 
 	return base
 }
 
-// strongerVerdict keeps the stricter of two chunks' verdicts, and that one of
-// them masked something.
+// strongerVerdict keeps the stricter of two chunks' verdicts.
 func strongerVerdict(a, b verdict) verdict {
-	out := a
 	if verdictRank(b) > verdictRank(a) {
-		out = b
+		return b
 	}
-	if (a.permission == permissionAsk || b.permission == permissionAsk) && out.permission != permissionDeny {
-		out.permission = permissionAsk
-	}
-	return out
+	return a
 }
 
 func verdictRank(v verdict) int {

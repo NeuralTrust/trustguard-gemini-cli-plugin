@@ -91,6 +91,21 @@ Shell commands go as `tools/call` like every other tool, as in the Claude Code
 plugin: sent as plain `all` input, TrustGuard would score them as user prompts
 (jailbreak, toxicity, moderation) instead of tool arguments.
 
+### Messages
+
+A block or a confirmation shows TrustGuard's reason, kept to one printable line of
+at most 1 KiB. This is the same in both hosts:
+
+| Verdict | With a reason | Without one |
+|---|---|---|
+| Block | `TrustGuard blocked this action: <reason>` | `TrustGuard blocked this action` |
+| Block of a tool result | `TrustGuard blocked this tool result: <reason>`, and that the call was already made | The same without the reason |
+| Ask | `TrustGuard needs your approval: <reason>` | A generic text |
+| Mask that denies | `TrustGuard detected sensitive data: <detector>` | The same |
+
+The reason is TrustGuard's `evidence.public_reason`. A TrustGuard that does not send
+it yet gets the texts without a reason.
+
 ### Masking rules
 
 A mask is never forwarded as the original text. It is applied where the host can
@@ -221,8 +236,10 @@ request was blocked, `inject_terminate` also ends the turn on a blocked reply,
 A finding of a control in Monitor (`report`) tells Antigravity nothing: the answer
 is the one a clean event gets.
 
-A blocked prompt or tool names the detector or gate in the message. A DLP
-`transform` on a tool call is denied; see [Masking rules](#masking-rules).
+A tool call, and a result it withholds, use the [common messages](#messages). A
+blocked prompt, tool error or reply says which of them was blocked, and the
+reason if there is one. A DLP `transform` on a tool call is
+denied; see [Masking rules](#masking-rules).
 
 | Antigravity event | TrustGuard protocol | Direction | Host output |
 |---|---|---|---|
