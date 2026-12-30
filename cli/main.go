@@ -20,7 +20,7 @@ import (
 	"os"
 )
 
-const integrationVersion = "0.1.10"
+const integrationVersion = "0.1.11"
 
 func main() {
 	cmd := "hook"
