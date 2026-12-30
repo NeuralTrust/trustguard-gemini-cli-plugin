@@ -137,7 +137,7 @@ func TestAntigravityToolResultFollowsTheRule(t *testing.T) {
 			out := string(bytes.TrimSpace(raw))
 			switch {
 			case tc.withheld:
-				if !strings.Contains(out, "TrustGuard withheld this tool result") || strings.Contains(out, "SECRET-1") {
+				if !strings.Contains(out, "TrustGuard withheld its result") || strings.Contains(out, "SECRET-1") {
 					t.Fatalf("expected the result withheld, got %s", out)
 				}
 			case tc.response.Status == "transform":
@@ -360,7 +360,7 @@ func TestAntigravityBlockedReplyEndsTheTurn(t *testing.T) {
 	raw := invokeHookEventRaw(t, antigravityConfig(srv.URL), "PostInvocation", map[string]any{
 		"conversationId": "c", "transcriptPath": writeTranscript(t, `{"type":"PLANNER_RESPONSE","content":"the reply"}`+"\n"),
 	})
-	want := `{"injectSteps":[{"errorMessage":{"userMessage":"TrustGuard blocked this reply: secret (dlp)."}}],"terminationBehavior":"terminate"}`
+	want := `{"injectSteps":[{"errorMessage":{"userMessage":"TrustGuard blocked this reply."}}],"terminationBehavior":"terminate"}`
 	if got := string(bytes.TrimSpace(raw)); got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}

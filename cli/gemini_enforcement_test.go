@@ -51,7 +51,7 @@ func TestUnreadableEventFollowsTheFailMode(t *testing.T) {
 		cfg.FailMode = mode
 		var out strings.Builder
 		err := runHook(strings.NewReader("not json"), &out, func(string) Config { return cfg }, "")
-		if strings.Contains(out.String(), `"decision":"deny"`) != denied || (err == nil) != denied {
+		if strings.Contains(out.String(), `"decision":"deny"`) != denied || (err == nil) != denied || strings.Contains(out.String(), "already made") {
 			t.Errorf("%s: got %q, %v", mode, out.String(), err)
 		}
 	}
